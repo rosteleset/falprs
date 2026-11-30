@@ -60,7 +60,10 @@ impl<T: Send + Sync + 'static> PgCache<T> {
                 match load(cluster.clone(), host_type).await {
                     Ok(data) => *cache.data.write().unwrap_or_else(|e| e.into_inner()) = Arc::new(data),
                     // Keep serving the previous data
-                    Err(e) => log!(logger, Level::Error, "update of cache {name} failed: {e:#}"),
+                    Err(e) => {
+                        crate::glitchtip::failure(name, e.as_ref());
+                        log!(local logger, Level::Error, "update of cache {name} failed: {e:#}");
+                    }
                 }
             }
         });
@@ -143,7 +146,10 @@ impl<T: Send + Sync + 'static> PgCache<T> {
                         }
                     }
                     // Keep serving the previous data
-                    Err(e) => log!(logger, Level::Error, "update of cache {name} failed: {e:#}"),
+                    Err(e) => {
+                        crate::glitchtip::failure(name, e.as_ref());
+                        log!(local logger, Level::Error, "update of cache {name} failed: {e:#}");
+                    }
                 }
             }
         });

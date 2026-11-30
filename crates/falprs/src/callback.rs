@@ -4,9 +4,8 @@ use std::time::Duration;
 
 use serde_json::Value;
 
-/// Posts `body` as JSON to `url`. `Ok(true)` when the receiver answers 200 or 204, `Ok(false)` for
-/// any other status, and the transport error otherwise; callers log both failures in their own words.
-pub async fn post_json(http: &reqwest::Client, url: &str, body: &Value, timeout: Duration) -> reqwest::Result<bool> {
+/// Posts the JSON callback and returns the receiver's HTTP status.
+pub async fn post_json(http: &reqwest::Client, url: &str, body: &Value, timeout: Duration) -> reqwest::Result<reqwest::StatusCode> {
     let response = http
         .post(url)
         .header(reqwest::header::CONTENT_TYPE, "application/json")
@@ -14,5 +13,5 @@ pub async fn post_json(http: &reqwest::Client, url: &str, body: &Value, timeout:
         .timeout(timeout)
         .send()
         .await?;
-    Ok(matches!(response.status().as_u16(), 200 | 204))
+    Ok(response.status())
 }

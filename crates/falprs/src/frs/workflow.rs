@@ -22,6 +22,7 @@ use super::pipeline::{self, Rect, cosine_similarity, crop, enlarge_face_rect};
 use crate::config::FrsSettings;
 use crate::converters::format_time;
 use crate::fetch::{FetchError, decode_base64, fetch_image};
+use crate::glitchtip;
 use crate::imaging;
 use crate::logging::{Level, StreamLog};
 use crate::{callback, database, files};
@@ -247,14 +248,15 @@ pub fn start_workflow(frs: &Arc<Frs>, vstream_key: String, duration: Duration) {
         let on_panic = {
             let frs = frs.clone();
             move |message: &str| {
-                log_to!(frs.logger, Level::Error, "The workflow of vstream_key = {vstream_key} failed: {message}");
+                log_to!(local frs.logger, Level::Error, "The workflow of vstream_key = {vstream_key} failed: {message}");
                 // As the loop's own way out, so that the stream can be started again
                 if frs.workflows.recognition_loops.forget_own(&vstream_key, generation) {
                     lock(&frs.workflows.timeouts).remove(&vstream_key);
                 }
             }
         };
-        crate::tasks::spawn(crate::tasks::catch_panic(recognize_loop(frs.clone(), task, generation), on_panic));
+        let run = glitchtip::with_stream_key(task.vstream_key.clone(), recognize_loop(frs.clone(), task, generation));
+        crate::tasks::spawn(crate::tasks::catch_panic(run, on_panic));
     }
 }
 
@@ -310,7 +312,9 @@ async fn recognize_loop(frs: Arc<Frs>, mut task: TaskData, generation: u64) {
 
 /// Runs the pipeline once for a task other than recognition.
 pub async fn process_pipeline(frs: &Arc<Frs>, mut task: TaskData) -> RegistrationResult {
-    run_pipeline(frs, &mut task, None).await.0
+    let key = task.vstream_key.clone();
+    let stream = key.split_once('_').map(|(_, id)| id);
+    glitchtip::with_stream(task.id_group, stream, run_pipeline(frs, &mut task, None)).await.0
 }
 
 /// How a pipeline run ended: with a result to return at once (and, for recognition, the delay
@@ -397,8 +401,9 @@ async fn run_pipeline(frs: &Arc<Frs>, task: &mut TaskData, slot_wait: Option<Dur
         Ok(Flow::Return(result, next)) => return (result, next),
         Ok(Flow::Done(result)) => result,
         Err(e) => {
+            glitchtip::failure("Process face image", e.as_ref());
             if ctx.logs(Level::Error) {
-                log_to!(frs.logger, Level::Error, "vstream_key = {};  {e:#}", ctx.task.vstream_key);
+                log_to!(local frs.logger, Level::Error, "vstream_key = {};  {e:#}", ctx.task.vstream_key);
             }
             if !ctx.is(TaskType::Recognize) {
                 return (RegistrationResult::comments("Error during pipeline execution"), None);
@@ -406,9 +411,10 @@ async fn run_pipeline(frs: &Arc<Frs>, task: &mut TaskData, slot_wait: Option<Dur
             if ctx.config.delay_after_error.is_zero() {
                 return (RegistrationResult::comments("Error during pipeline execution"), None);
             }
+            glitchtip::message(Level::Error, "Retry frame processing", "retry delayed after failure");
             if ctx.logs(Level::Error) {
                 log_to!(
-                    frs.logger,
+                    local frs.logger,
                     Level::Error,
                     "vstream_key = {};  delay for {}ms",
                     ctx.task.vstream_key,
@@ -437,8 +443,9 @@ async fn acquire_image(ctx: &Run<'_>, url: &str) -> Result<Bytes, Flow> {
         // About a millisecond per megabyte
         let decoded = tokio::task::block_in_place(|| decode_base64(&url[comma + 1..]));
         return decoded.map(Bytes::from).ok_or_else(|| {
+            glitchtip::failure("Acquire frame", &FetchError::Base64);
             if ctx.logs(Level::Error) {
-                log_to!(frs.logger, Level::Error, "Error decoding image from BASE64: vstream_key = {key};");
+                log_to!(local frs.logger, Level::Error, "Error decoding image from BASE64: vstream_key = {key};");
             }
             // A recognition loop stops: the frame of its video stream will not get better
             Flow::Return(RegistrationResult::comments("Error decoding image from BASE64"), None)
@@ -458,17 +465,18 @@ async fn acquire_image(ctx: &Run<'_>, url: &str) -> Result<Bytes, Flow> {
         Err(e) => {
             if ctx.logs(Level::Error) {
                 let status = match &e {
-                    FetchError::Http(reason) => reason.clone(),
+                    FetchError::Http(reason) => reason.to_string(),
                     FetchError::Base64 => e.to_string(),
                 };
-                log!(frs.logger, Level::Error, "vstream_key = {key};  url = {url};  status_code = {status}");
+                log!(local frs.logger, Level::Error, "vstream_key = {key};  url = {url};  status_code = {status}");
             }
             // Without a delay after errors a recognition loop stops
             let mut next = None;
             if !config.delay_after_error.is_zero() && ctx.is(TaskType::Recognize) {
+                glitchtip::message(Level::Error, "Retry frame processing", "retry delayed after failure");
                 if config.logs(Level::Error) {
                     log_to!(
-                        frs.logger,
+                        local frs.logger,
                         Level::Error,
                         "vstream_key = {key};  delay for {}ms",
                         config.delay_after_error.as_millis()
@@ -562,8 +570,9 @@ async fn pipeline_body(ctx: &mut Run<'_>, url: &str) -> Result<Flow> {
     let detected = match detected {
         Ok(detected) => detected,
         Err(e) => {
+            glitchtip::failure("Detect faces", e.as_ref());
             if ctx.logs(Level::Error) {
-                log_to!(frs.logger, Level::Error, "Error! {e:#}");
+                log_to!(local frs.logger, Level::Error, "Error! {e:#}");
             }
             if task.task_type == TaskType::RegisterDescriptor {
                 result.id_descriptor = 0;
@@ -714,8 +723,9 @@ async fn pipeline_body(ctx: &mut Run<'_>, url: &str) -> Result<Flow> {
                 }
             }
             Err(e) => {
+                glitchtip::failure("Classify face", e.as_ref());
                 if ctx.logs(Level::Error) {
-                    log_to!(frs.logger, Level::Error, "Error! {e:#}");
+                    log_to!(local frs.logger, Level::Error, "Error! {e:#}");
                 }
             }
         }
@@ -747,8 +757,9 @@ async fn pipeline_body(ctx: &mut Run<'_>, url: &str) -> Result<Flow> {
             Ok(Some(descriptor)) => descriptor,
             Ok(None) => continue,
             Err(e) => {
+                glitchtip::failure("Extract face descriptor", e.as_ref());
                 if ctx.logs(Level::Error) {
-                    log_to!(frs.logger, Level::Error, "Error! {e:#}");
+                    log_to!(local frs.logger, Level::Error, "Error! {e:#}");
                 }
                 continue;
             }
@@ -1037,18 +1048,27 @@ async fn add_log_face(
     match result {
         Ok(row) => i64::from(row.get::<_, i32>(0)),
         Err(e) => {
-            log!(frs.logger, Level::Error, "{e}");
+            glitchtip::failure("Store face recognition event", &e);
+            log!(local frs.logger, Level::Error, "{e}");
             -1
         }
     }
 }
 
 /// Posts a JSON event; delivered when answered with 200 or 204.
-pub async fn send_callback(frs: &Frs, url: &str, body: &Value, timeout: Duration) -> bool {
-    callback::post_json(&frs.http, url, body, timeout).await.unwrap_or_else(|e| {
-        log!(frs.logger, Level::Error, "{e}");
-        false
-    })
+pub async fn send_callback(frs: &Frs, url: &str, body: &Value, timeout: Duration, operation: &'static str, status_level: Level) -> bool {
+    match callback::post_json(&frs.http, url, body, timeout).await {
+        Ok(reqwest::StatusCode::OK | reqwest::StatusCode::NO_CONTENT) => true,
+        Ok(status) => {
+            glitchtip::http_status(status_level, operation, status);
+            false
+        }
+        Err(e) => {
+            glitchtip::failure(operation, &e);
+            log!(local frs.logger, Level::Error, "{e}");
+            false
+        }
+    }
 }
 
 /// Logs the best face of a recognition frame: database row, screenshot, callback and event files.
@@ -1089,12 +1109,22 @@ async fn log_face_event(ctx: &Run<'_>, key: &str, face_data: &[FaceData], best: 
         files::write_shared(&screenshot, image_data),
     );
     if let Err(e) = written {
-        log_to!(frs.logger, Level::Error, "{e:#}");
+        glitchtip::failure("Write face screenshot", e.as_ref());
+        log_to!(local frs.logger, Level::Error, "{e:#}");
     }
 
     if id_log > 0 && best_face.id_descriptor > 0 && !config.callback_url.is_empty() {
         let body = json!({"faceId": best_face.id_descriptor, "eventId": id_log});
-        if send_callback(frs, &config.callback_url, &body, ctx.common.callback_timeout).await {
+        if send_callback(
+            frs,
+            &config.callback_url,
+            &body,
+            ctx.common.callback_timeout,
+            "Deliver face callback",
+            Level::Error,
+        )
+        .await
+        {
             if config.logs(Level::Info) {
                 log_to!(
                     frs.logger,
@@ -1106,7 +1136,7 @@ async fn log_face_event(ctx: &Run<'_>, key: &str, face_data: &[FaceData], best: 
             }
         } else {
             log!(
-                frs.logger,
+                local frs.logger,
                 Level::Error,
                 "vstream_key = {key};  error sending facial recognition event data to callback {}",
                 config.callback_url
@@ -1153,7 +1183,8 @@ async fn log_face_event(ctx: &Run<'_>, key: &str, face_data: &[FaceData], best: 
         Err(e) => Err(e),
     };
     if let Err(e) = written {
-        log_to!(frs.logger, Level::Error, "{e}");
+        glitchtip::failure("Write face event data", &e);
+        log_to!(local frs.logger, Level::Error, "{e}");
     }
 }
 
@@ -1182,13 +1213,23 @@ async fn log_special_group_events(ctx: &Run<'_>, key: &str, face_data: &[FaceDat
             .await;
             let screenshot = PathBuf::from(format!("{}{suffix}{s_uuid}.jpg", local.screenshots_path));
             if let Err(e) = files::write_shared(&screenshot, image_data).await {
-                log_to!(frs.logger, Level::Error, "{e:#}");
+                glitchtip::failure("Write face screenshot", e.as_ref());
+                log_to!(local frs.logger, Level::Error, "{e:#}");
             }
 
             let callback_url = frs.sg_config.get().by_id(id_sgroup).map(|sg| sg.callback_url.clone()).unwrap_or_default();
             if id_log > 0 && !callback_url.is_empty() {
                 let body = json!({"faceId": id_descriptor, "screenshot": screenshot_url, "date": format_time(log_date)});
-                if send_callback(frs, &callback_url, &body, ctx.common.callback_timeout).await {
+                if send_callback(
+                    frs,
+                    &callback_url,
+                    &body,
+                    ctx.common.callback_timeout,
+                    "Deliver special group callback",
+                    Level::Error,
+                )
+                .await
+                {
                     if config.logs(Level::Info) {
                         log_to!(
                             frs.logger,
@@ -1199,7 +1240,7 @@ async fn log_special_group_events(ctx: &Run<'_>, key: &str, face_data: &[FaceDat
                     }
                 } else {
                     log!(
-                        frs.logger,
+                        local frs.logger,
                         Level::Error,
                         "vstream_key = {key};  failed to send face recognition event data to special group by callback {callback_url}"
                     );
@@ -1323,7 +1364,8 @@ async fn add_face_descriptor(ctx: &Run<'_>, id_group: i32, id_vstream: i32, desc
     }
     .await;
     result.unwrap_or_else(|e| {
-        log!(frs.logger, Level::Error, "{e:#}");
+        glitchtip::failure("Store face descriptor", e.as_ref());
+        log!(local frs.logger, Level::Error, "{e:#}");
         -1
     })
 }
@@ -1365,7 +1407,8 @@ async fn add_sgroup_face_descriptor(ctx: &Run<'_>, id_sgroup: i32, descriptor: &
     }
     .await;
     result.unwrap_or_else(|e| {
-        log!(frs.logger, Level::Error, "{e:#}");
+        glitchtip::failure("Store special group descriptor", e.as_ref());
+        log!(local frs.logger, Level::Error, "{e:#}");
         -1
     })
 }
@@ -1452,7 +1495,10 @@ pub async fn load_dnn_stats(frs: &Frs) {
             };
             *lock(&frs.workflows.dnn_stats) = DnnStatsData { per_stream: stats, removed };
         }
-        None => log!(frs.logger, Level::Error, "invalid inference statistics in {}", path.display()),
+        None => {
+            glitchtip::message(Level::Error, "Load inference statistics", "invalid statistics");
+            log!(local frs.logger, Level::Error, "invalid inference statistics in {}", path.display());
+        }
     }
 }
 
@@ -1478,7 +1524,8 @@ pub async fn save_dnn_stats(frs: &Frs) {
         "data": data,
     });
     if let Err(e) = tokio::fs::write(dnn_stats_path(), json.to_string()).await {
-        log_to!(frs.logger, Level::Error, "{e}");
+        glitchtip::failure("Save inference statistics", &e);
+        log_to!(local frs.logger, Level::Error, "{e}");
     }
 }
 
@@ -1489,7 +1536,8 @@ const LOG_FILE_EXTENSIONS: [&str; 8] = ["png", "jpg", "jpeg", "bmp", "ppm", "tif
 /// removals that fail.
 pub async fn remove_old_files(frs: &Frs, dir: &str, extensions: &[&str], before: SystemTime) {
     for e in files::remove_old_files(Path::new(dir), extensions, before).await {
-        log_to!(frs.logger, Level::Error, "{e}");
+        glitchtip::failure("Delete expired image", &e);
+        log_to!(local frs.logger, Level::Error, "{e}");
     }
 }
 
@@ -1499,7 +1547,8 @@ pub async fn old_log_faces_maintenance(frs: &Frs) {
     let started = Instant::now();
     let deleted = database::delete_outdated(&frs.cluster, &database::LOG_FACES, before.into()).await;
     if let Some(e) = deleted.error {
-        log_to!(frs.logger, Level::Error, "{e}");
+        glitchtip::failure("Delete expired face events", &e);
+        log_to!(local frs.logger, Level::Error, "{e}");
     }
     log!(
         frs.logger,
@@ -1537,7 +1586,8 @@ pub async fn flag_deleted_maintenance(frs: &Frs) {
     }
     .await;
     if let Err(e) = result {
-        log_to!(frs.logger, Level::Error, "{e:#}");
+        glitchtip::failure("Remove deleted face records", e.as_ref());
+        log_to!(local frs.logger, Level::Error, "{e:#}");
     }
     clean_up_workflow_data(frs);
 }
@@ -1586,7 +1636,7 @@ pub async fn copy_events_maintenance(frs: &Frs) {
             select
               l.id_log,
               v.id_group,
-              l.id_vstream,
+              v.vstream_ext,
               l.log_uuid::varchar,
               l.ext_event_uuid,
               l.log_date
@@ -1603,38 +1653,46 @@ pub async fn copy_events_maintenance(frs: &Frs) {
     let rows = match rows {
         Ok(rows) => rows,
         Err(e) => {
-            log!(frs.logger, Level::Error, "{e}");
+            glitchtip::failure("Read pending face events", &e);
+            log!(local frs.logger, Level::Error, "{e}");
             return;
         }
     };
     for row in rows {
-        let copied = async {
-            let id_log: i32 = row.try_get(0)?;
-            let job = CopyJob {
-                id_group: row.try_get(1)?,
-                log_uuid: row.try_get::<_, Option<String>>(3)?.unwrap_or_default(),
-                ext_event_uuid: row.try_get::<_, Option<String>>(4)?.unwrap_or_default(),
-                log_date: row.try_get(5)?,
-            };
-            let state = match copy_event_files(&frs.local, &job, Utc::now()).await? {
-                CopyOutcome::Done => COPY_EVENT_DATA_DONE,
-                CopyOutcome::Later => return Ok(()),
-                CopyOutcome::Failed(reason) => {
-                    log!(frs.logger, Level::Error, "the data of face log {id_log} cannot be copied: {reason}");
-                    COPY_EVENT_DATA_FAILED
-                }
-            };
-            frs.cluster
-                .execute(HostType::Master, "update log_faces set copy_data = $1 where id_log = $2", &[&state, &id_log])
-                .await?;
-            anyhow::Ok(())
-        }
+        let group = row.try_get::<_, Option<i32>>(1).ok().flatten().unwrap_or_default();
+        let stream = row.try_get::<_, &str>(2).ok();
+        glitchtip::with_stream(group, stream, async {
+            // Errors reading or writing files or the database are retried by the next run.
+            if let Err(e) = copy_pending_event(frs, &row).await {
+                glitchtip::failure("Copy face event data", e.as_ref());
+                log_to!(local frs.logger, Level::Error, "{e:#}");
+            }
+        })
         .await;
-        // Errors reading or writing files or the database are retried by the next run
-        if let Err(e) = copied {
-            log_to!(frs.logger, Level::Error, "{e:#}");
-        }
     }
+}
+
+async fn copy_pending_event(frs: &Frs, row: &pg_cluster::tokio_postgres::Row) -> Result<()> {
+    let id_log: i32 = row.try_get(0)?;
+    let job = CopyJob {
+        id_group: row.try_get(1)?,
+        log_uuid: row.try_get::<_, Option<String>>(3)?.unwrap_or_default(),
+        ext_event_uuid: row.try_get::<_, Option<String>>(4)?.unwrap_or_default(),
+        log_date: row.try_get(5)?,
+    };
+    let state = match copy_event_files(&frs.local, &job, Utc::now()).await? {
+        CopyOutcome::Done => COPY_EVENT_DATA_DONE,
+        CopyOutcome::Later => return Ok(()),
+        CopyOutcome::Failed { cause, detail: reason } => {
+            glitchtip::message(Level::Error, "Copy face event data", cause);
+            log!(local frs.logger, Level::Error, "the data of face log {id_log} cannot be copied: {reason}");
+            COPY_EVENT_DATA_FAILED
+        }
+    };
+    frs.cluster
+        .execute(HostType::Master, "update log_faces set copy_data = $1 where id_log = $2", &[&state, &id_log])
+        .await?;
+    Ok(())
 }
 
 /// A face log whose event data is to be copied.
@@ -1652,7 +1710,10 @@ enum CopyOutcome {
     /// The source files are not written yet: a face log's row is inserted before them.
     Later,
     /// The data can never be copied, for the given reason; it is not tried again.
-    Failed(String),
+    Failed {
+        cause: &'static str,
+        detail: String,
+    },
 }
 
 /// How long the source files of a face log may be missing before its copy counts as failed.
@@ -1663,12 +1724,18 @@ const COPY_SOURCE_GRACE: chrono::TimeDelta = chrono::TimeDelta::minutes(5);
 /// transient failure (reading or writing files) to retry.
 async fn copy_event_files(local: &FrsSettings, job: &CopyJob, now: DateTime<Utc>) -> Result<CopyOutcome> {
     let Some(id_group) = job.id_group else {
-        return Ok(CopyOutcome::Failed("video stream without a stream group".to_string()));
+        return Ok(CopyOutcome::Failed {
+            cause: "missing stream group",
+            detail: "video stream without a stream group".to_string(),
+        });
     };
     let s_uuid = job.log_uuid.replace('-', "");
     let c: Vec<char> = s_uuid.chars().collect();
     if c.len() < 4 {
-        return Ok(CopyOutcome::Failed(format!("invalid log uuid '{}'", job.log_uuid)));
+        return Ok(CopyOutcome::Failed {
+            cause: "invalid log UUID",
+            detail: format!("invalid log uuid '{}'", job.log_uuid),
+        });
     }
     let mut suffix = format!("group_{id_group}/{}/{}/{}/{}/", c[0], c[1], c[2], c[3]);
     let mut source = format!("{}{suffix}", local.screenshots_path);
@@ -1684,7 +1751,10 @@ async fn copy_event_files(local: &FrsSettings, job: &CopyJob, now: DateTime<Utc>
         return Ok(if recent {
             CopyOutcome::Later
         } else {
-            CopyOutcome::Failed(format!("{source_json} does not exist"))
+            CopyOutcome::Failed {
+                cause: "missing event JSON",
+                detail: format!("{source_json} does not exist"),
+            }
         });
     }
 
@@ -1692,13 +1762,23 @@ async fn copy_event_files(local: &FrsSettings, job: &CopyJob, now: DateTime<Utc>
     let mut event: Value = match serde_json::from_slice(&tokio::fs::read(&source_json).await?) {
         Ok(event) => event,
         Err(_) if recent => return Ok(CopyOutcome::Later),
-        Err(e) => return Ok(CopyOutcome::Failed(format!("{source_json}: {e}"))),
+        Err(e) => {
+            return Ok(CopyOutcome::Failed {
+                cause: "invalid event JSON",
+                detail: format!("{source_json}: {e}"),
+            });
+        }
     };
     // The descriptors were written before the JSON: missing now, they are lost
     let source_dat = format!("{source}{s_uuid}.dat");
     let data = match tokio::fs::read(&source_dat).await {
         Ok(data) => data,
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(CopyOutcome::Failed(format!("{source_dat} does not exist"))),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+            return Ok(CopyOutcome::Failed {
+                cause: "missing descriptor file",
+                detail: format!("{source_dat} does not exist"),
+            });
+        }
         Err(e) => return Err(e).with_context(|| format!("can't read {source_dat}")),
     };
     let target = format!("{}{suffix}", local.events_path);
@@ -1786,7 +1866,7 @@ mod tests {
         assert_eq!(copy_event_files(&local, &job(missing, 1), now).await.unwrap(), CopyOutcome::Later);
         assert!(matches!(
             copy_event_files(&local, &job(missing, 10), now).await.unwrap(),
-            CopyOutcome::Failed(_)
+            CopyOutcome::Failed { .. }
         ));
 
         // A JSON written only in part (empty or cut short): later while the log is recent
@@ -1805,19 +1885,25 @@ mod tests {
         source("dddd4444-0000-0000-0000-000000000004", Some(b"x"), Some("not json"), false);
         assert!(matches!(
             copy_event_files(&local, &job("dddd4444-0000-0000-0000-000000000004", 60), now).await.unwrap(),
-            CopyOutcome::Failed(_)
+            CopyOutcome::Failed { .. }
         ));
         source("eeee5555-0000-0000-0000-000000000005", None, Some("{}"), false);
         assert!(matches!(
             copy_event_files(&local, &job("eeee5555-0000-0000-0000-000000000005", 60), now).await.unwrap(),
-            CopyOutcome::Failed(_)
+            CopyOutcome::Failed { .. }
         ));
-        assert!(matches!(copy_event_files(&local, &job("ab", 60), now).await.unwrap(), CopyOutcome::Failed(_)));
+        assert!(matches!(
+            copy_event_files(&local, &job("ab", 60), now).await.unwrap(),
+            CopyOutcome::Failed { .. }
+        ));
         let without_group = CopyJob {
             id_group: None,
             ..job("aaaa1111-0000-0000-0000-000000000001", 60)
         };
-        assert!(matches!(copy_event_files(&local, &without_group, now).await.unwrap(), CopyOutcome::Failed(_)));
+        assert!(matches!(
+            copy_event_files(&local, &without_group, now).await.unwrap(),
+            CopyOutcome::Failed { .. }
+        ));
         std::fs::remove_dir_all(&root).unwrap();
     }
 

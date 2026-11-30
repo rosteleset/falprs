@@ -19,6 +19,7 @@ use super::workflow::{Screenshot, remove_old_files, send_callback};
 use crate::converters::format_time;
 use crate::files;
 use crate::geometry::has_intersection;
+use crate::glitchtip;
 use crate::imaging;
 use crate::logging::{Level, StreamLog};
 use crate::stream_log;
@@ -206,7 +207,8 @@ pub async fn process(
     let detections = match detect_barcodes(frs, frame, common, config, stream).await {
         Ok(detections) => detections,
         Err(e) => {
-            log!(frs.logger, Level::Error, "Error! {e:#}");
+            glitchtip::failure("Detect barcodes", e.as_ref());
+            log!(local frs.logger, Level::Error, "Error! {e:#}");
             return;
         }
     };
@@ -236,7 +238,8 @@ pub async fn process(
 
     let path = PathBuf::from(format!("{}{path_suffix}{uuid}.jpg", local.barcodes_path));
     if let Err(e) = files::write_shared(&path, screenshot.data()).await {
-        log_to!(frs.logger, Level::Error, "{e:#}");
+        glitchtip::failure("Write barcode screenshot", e.as_ref());
+        log_to!(local frs.logger, Level::Error, "{e:#}");
     }
 
     if id_log > 0 && !config.callback_url_barcodes.is_empty() {
@@ -246,7 +249,16 @@ pub async fn process(
             "eventId": id_log,
             "barcodes": barcodes,
         });
-        if send_callback(frs, &config.callback_url_barcodes, &body, common.callback_timeout).await {
+        if send_callback(
+            frs,
+            &config.callback_url_barcodes,
+            &body,
+            common.callback_timeout,
+            "Deliver barcode callback",
+            Level::Warning,
+        )
+        .await
+        {
             if config.logs(Level::Info) {
                 log_to!(
                     frs.logger,
@@ -278,7 +290,8 @@ async fn add_log_barcode(frs: &Frs, id_vstream: i32, log_date: DateTime<Utc>, in
     match result {
         Ok(row) => i64::from(row.get::<_, i32>(0)),
         Err(e) => {
-            log!(frs.logger, Level::Error, "{e}");
+            glitchtip::failure("Store barcode event", &e);
+            log!(local frs.logger, Level::Error, "{e}");
             -1
         }
     }
@@ -290,7 +303,8 @@ pub async fn old_log_barcodes_maintenance(frs: &Frs) {
     let started = Instant::now();
     let deleted = database::delete_outdated(&frs.cluster, &database::LOG_BARCODES, before.into()).await;
     if let Some(e) = deleted.error {
-        log_to!(frs.logger, Level::Error, "{e}");
+        glitchtip::failure("Delete expired barcode events", &e);
+        log_to!(local frs.logger, Level::Error, "{e}");
     }
     log!(
         frs.logger,

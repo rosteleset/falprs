@@ -14,6 +14,7 @@ unsafe_code = "forbid"
 [workspace.dependencies]
 anyhow = "1"
 axum = "0.8"
+backtrace = "0.3"
 base64 = "0.23"
 # Safe views of float tensors as bytes, so that model inputs are sent without a copy
 bytemuck = "1"

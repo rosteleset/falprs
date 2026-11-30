@@ -8,6 +8,7 @@ use serde_json::{Map, Value, json};
 use crate::config_schema::{Invalid, Schema, Validated};
 use crate::log;
 use crate::logging::{Level, Logger};
+use crate::{converters, glitchtip};
 
 /// An error answered as `{"code": "<status>", "message": "<message>"}`.
 #[derive(Debug)]
@@ -70,6 +71,13 @@ pub fn data_response(data: Value) -> Response {
 }
 
 pub type ApiResult = Result<Response, ApiError>;
+
+/// Records the normalized stream ID in the report context when a method reads it.
+pub fn stream_id(body: &Value) -> Result<String, ApiError> {
+    let id = converters::to_string(Some(require_member(body, "streamId")?), "");
+    glitchtip::set_stream_id(&id);
+    Ok(id)
+}
 
 /// The member must be present and be a non-empty scalar.
 pub fn require_member<'a>(body: &'a Value, member: &str) -> Result<&'a Value, ApiError> {

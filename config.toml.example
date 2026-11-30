@@ -18,6 +18,10 @@ shared-memory = true
 shared-memory-limit = 2147483648                # The most shared memory for the inputs of one inference server, in bytes
 
 # Log levels: trace, debug, info, warning, error, critical, none
+# Uncomment to send errors and Rust panics to a GlitchTip project.
+# [glitchtip]
+# dsn = "https://PUBLIC_KEY@glitchtip.example.org/1"
+
 [logging.default]
 file = "/var/log/falprs/log.txt"
 level = "error"

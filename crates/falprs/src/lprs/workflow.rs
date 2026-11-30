@@ -18,6 +18,7 @@ use super::pipeline::{self, LicensePlate, PLATE_CLASSES, Vehicle};
 use super::vstream_config::VStreamConfig;
 use crate::fetch::{FetchError, fetch_image};
 use crate::geometry::{BBox, iou};
+use crate::glitchtip;
 use crate::imaging;
 use crate::logging::{Level, StreamLog};
 use crate::stream_log;
@@ -61,12 +62,13 @@ pub fn start_workflow(lprs: &Arc<Lprs>, vstream_key: String) {
         let on_panic = {
             let (lprs, vstream_key) = (lprs.clone(), vstream_key.clone());
             move |message: &str| {
-                log_to!(lprs.logger, Level::Error, "The workflow of vstream_key = {vstream_key} failed: {message}");
+                log_to!(local lprs.logger, Level::Error, "The workflow of vstream_key = {vstream_key} failed: {message}");
                 // Only the workflow itself removes its entry, so the entry is still its own
                 stop_workflow(&lprs, &vstream_key, true);
             }
         };
-        crate::tasks::spawn(crate::tasks::catch_panic(run(lprs.clone(), vstream_key), on_panic));
+        let run = glitchtip::with_stream_key(vstream_key.clone(), run(lprs.clone(), vstream_key));
+        crate::tasks::spawn(crate::tasks::catch_panic(run, on_panic));
     }
 }
 
@@ -148,9 +150,10 @@ async fn process_frame(lprs: &Lprs, vstream_key: &str, slot_wait: Duration) -> N
         if config.delay_after_error.is_zero() {
             Next::Stop
         } else {
+            glitchtip::message(Level::Error, "Retry frame processing", "retry delayed after failure");
             if config.logs(Level::Error) {
                 log_to!(
-                    lprs.logger,
+                    local lprs.logger,
                     Level::Error,
                     "vstream_key = {vstream_key};  delay for {}ms",
                     config.delay_after_error.as_millis()
@@ -184,13 +187,13 @@ async fn process_frame(lprs: &Lprs, vstream_key: &str, slot_wait: Duration) -> N
         Ok(data) => data,
         Err(FetchError::Base64) => {
             if config.logs(Level::Error) {
-                log_to!(lprs.logger, Level::Error, "Error decoding image from BASE64: vstream_key = {vstream_key};");
+                log_to!(local lprs.logger, Level::Error, "Error decoding image from BASE64: vstream_key = {vstream_key};");
             }
             return Next::Stop;
         }
         Err(FetchError::Http(e)) => {
             if config.logs(Level::Error) {
-                log_to!(lprs.logger, Level::Error, "vstream_key = {vstream_key};  url = {};  {e}", config.screenshot_url);
+                log_to!(local lprs.logger, Level::Error, "vstream_key = {vstream_key};  url = {};  {e}", config.screenshot_url);
             }
             return after_error();
         }
@@ -207,8 +210,9 @@ async fn process_frame(lprs: &Lprs, vstream_key: &str, slot_wait: Duration) -> N
             Next::After(config.delay_between_frames)
         }
         Err(e) => {
+            glitchtip::failure("Process licence plate image", e.as_ref());
             if config.logs(Level::Error) {
-                log_to!(lprs.logger, Level::Error, "vstream_key = {vstream_key};  {e:#}");
+                log_to!(local lprs.logger, Level::Error, "vstream_key = {vstream_key};  {e:#}");
             }
             after_error()
         }
@@ -227,7 +231,8 @@ async fn recognize(lprs: &Lprs, stream: StreamLog<'_>, ext_id: &str, id_vstream:
     let mut vehicles = match pipeline::detect_vehicles(triton, &frame, config, stream).await {
         Ok(vehicles) => vehicles,
         Err(e) => {
-            log!(lprs.logger, Level::Error, "Error! Unable to send inference request: {e:#}");
+            glitchtip::failure("Detect vehicles", e.as_ref());
+            log!(local lprs.logger, Level::Error, "Error! Unable to send inference request: {e:#}");
             Vec::new()
         }
     };
@@ -476,7 +481,8 @@ async fn record_event(
     let id_event = match inserted {
         Ok(rows) => rows.first().map_or(-1, |row| row.get::<_, i32>(0) as i64),
         Err(e) => {
-            log!(lprs.logger, Level::Error, "can't add event: {e}");
+            glitchtip::failure("Store licence plate event", &e);
+            log!(local lprs.logger, Level::Error, "can't add event: {e}");
             -1
         }
     };
@@ -491,8 +497,8 @@ async fn record_event(
     }
     payload.insert("hasSpecial".to_string(), Value::Bool(has_special));
     match callback::post_json(&lprs.http, &config.callback_url, &Value::Object(payload), config.callback_timeout).await {
-        Ok(true) => {}
-        Ok(false) => {
+        Ok(reqwest::StatusCode::OK | reqwest::StatusCode::NO_CONTENT) => {}
+        Ok(_) => {
             if config.logs(Level::Warning) {
                 log_to!(
                     lprs.logger,
@@ -502,12 +508,15 @@ async fn record_event(
                 );
             }
         }
-        Err(e) => log!(
-            lprs.logger,
-            Level::Error,
-            "vstream_key = {vstream_key};  error sending data to callback {};  {e}",
-            config.callback_url
-        ),
+        Err(e) => {
+            glitchtip::failure("Deliver licence plate callback", &e);
+            log!(
+                local lprs.logger,
+                Level::Error,
+                "vstream_key = {vstream_key};  error sending data to callback {};  {e}",
+                config.callback_url
+            );
+        }
     }
     Ok(())
 }
@@ -584,7 +593,8 @@ pub async fn events_log_maintenance(lprs: &Lprs) {
     let started = Instant::now();
     let deleted = database::delete_outdated(&lprs.cluster, &database::EVENTS_LOG, before_date).await;
     if let Some(e) = deleted.error {
-        log!(lprs.logger, Level::Error, "{e}");
+        glitchtip::failure("Delete expired licence plate events", &e);
+        log!(local lprs.logger, Level::Error, "{e}");
     }
     log!(
         lprs.logger,
@@ -599,7 +609,8 @@ pub async fn events_log_maintenance(lprs: &Lprs) {
     let failed_before = SystemTime::now() - settings.failed_ttl;
     for (directory, before) in [(&settings.screenshots_path, before), (&settings.failed_path, failed_before)] {
         for e in files::remove_old_files(Path::new(directory), &files::IMAGE_EXTENSIONS, before).await {
-            log!(lprs.logger, Level::Error, "{e}");
+            glitchtip::failure("Delete expired image", &e);
+            log!(local lprs.logger, Level::Error, "{e}");
         }
     }
 }
@@ -613,6 +624,7 @@ pub async fn flag_deleted_maintenance(lprs: &Lprs) {
         .execute(HostType::Master, "delete from vstreams where flag_deleted and last_updated < $1", &[&before])
         .await
     {
-        log!(lprs.logger, Level::Error, "{e}");
+        glitchtip::failure("Remove deleted licence plate records", &e);
+        log!(local lprs.logger, Level::Error, "{e}");
     }
 }

@@ -5,6 +5,7 @@ use anyhow::{Context, Result, bail};
 use image::RgbImage;
 
 use super::config::{CommonConfig, VStreamConfig};
+use crate::glitchtip;
 use crate::imaging;
 use crate::logging::{Level, StreamLog};
 use crate::stream_log;
@@ -273,8 +274,9 @@ pub async fn extract_face_descriptor(
     stream_log!(log, Level::Debug, "inference face descriptor extractor OK");
     let expected = model.output_size * 4;
     if output.data.len() != expected {
+        glitchtip::message(Level::Error, "Extract face descriptor", "unexpected output size");
         stream_log!(
-            log,
+            local log,
             Level::Error,
             "unexpected inference face descriptor extractor result size: must be {expected}, but is {}",
             output.data.len()

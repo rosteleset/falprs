@@ -221,14 +221,24 @@ impl Logger {
 
     /// Logs if the logger's level allows `level`, like userver's `LOG_*_TO`.
     pub fn log(&self, level: Level, location: Location, text: fmt::Arguments<'_>) {
+        location.report(level);
+        self.log_local(level, location, text);
+    }
+
+    pub fn log_local(&self, level: Level, location: Location, text: fmt::Arguments<'_>) {
         if self.should_log(level) {
-            self.write(level, location, text);
+            self.write_local(level, location, text);
         }
     }
 
     /// Logs regardless of the logger's level, like userver's `USERVER_IMPL_LOG_TO`:
     /// the caller has already checked the video stream's own log level.
     pub fn write(&self, level: Level, location: Location, text: fmt::Arguments<'_>) {
+        location.report(level);
+        self.write_local(level, location, text);
+    }
+
+    pub fn write_local(&self, level: Level, location: Location, text: fmt::Arguments<'_>) {
         let timestamp = chrono::Local::now().format("%Y-%m-%dT%H:%M:%S%.6f");
         let line = format!(
             "tskv\ttimestamp={timestamp}\tlevel={}\tmodule={}\ttext={}\n",
@@ -271,6 +281,12 @@ pub struct Location {
 }
 
 impl Location {
+    pub fn report(self, level: Level) {
+        if matches!(level, Level::Error | Level::Critical) {
+            crate::glitchtip::message(level, self.nested_fn.trim_end_matches("::f"), level.as_str());
+        }
+    }
+
     /// The name of the logging function, without its path and the closures and async blocks around the call.
     fn function(&self) -> &'static str {
         let mut name = self.nested_fn.strip_suffix("::f").unwrap_or(self.nested_fn);
@@ -362,8 +378,12 @@ impl Loggers {
 }
 
 /// Logs if the logger's level allows it, like userver's `LOG_*_TO`.
+/// Use `local` for the journal entry of a failure already reported with its typed cause.
 #[macro_export]
 macro_rules! log {
+    (local $logger:expr, $level:expr, $($arg:tt)+) => {
+        $logger.log_local($level, $crate::location!(), format_args!($($arg)+))
+    };
     ($logger:expr, $level:expr, $($arg:tt)+) => {
         $logger.log($level, $crate::location!(), format_args!($($arg)+))
     };
@@ -373,6 +393,9 @@ macro_rules! log {
 /// Workflow logs are gated by the video stream's log level instead.
 #[macro_export]
 macro_rules! log_to {
+    (local $logger:expr, $level:expr, $($arg:tt)+) => {
+        $logger.write_local($level, $crate::location!(), format_args!($($arg)+))
+    };
     ($logger:expr, $level:expr, $($arg:tt)+) => {
         $logger.write($level, $crate::location!(), format_args!($($arg)+))
     };
@@ -397,9 +420,16 @@ impl StreamLog<'_> {
 /// Logs `vstream_key = <key>;  <message>` if the video stream's log level allows `level`.
 #[macro_export]
 macro_rules! stream_log {
+    (local $stream:expr, $level:expr, $($arg:tt)+) => {
+        if $stream.logs($level) {
+            $crate::log_to!(local $stream.logger, $level, "vstream_key = {};  {}", $stream.key, format_args!($($arg)+))
+        }
+    };
     ($stream:expr, $level:expr, $($arg:tt)+) => {
         if $stream.logs($level) {
             $crate::log_to!($stream.logger, $level, "vstream_key = {};  {}", $stream.key, format_args!($($arg)+))
+        } else {
+            $crate::location!().report($level);
         }
     };
 }

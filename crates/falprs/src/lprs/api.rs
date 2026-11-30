@@ -20,16 +20,18 @@ use super::vstream_config::SCHEMA;
 use super::workflow;
 use crate::converters;
 use crate::fetch::{FetchError, fetch_image};
-use crate::http_api::{ApiError, ApiResult, clipped_json, data_response, no_content, require_member, validate_config};
+use crate::glitchtip;
+use crate::http_api::{ApiError, ApiResult, clipped_json, data_response, no_content, require_member, stream_id, validate_config};
 use crate::imaging;
 use crate::logging::{Level, StreamLog};
 use crate::stream_log;
 use crate::{log, log_to};
 
 /// Turns a database error into the internal server error answer, logging it.
-fn db_error(lprs: &Lprs) -> impl Fn(pg_cluster::Error) -> ApiError + '_ {
+fn db_error<'a>(operation: &'static str, lprs: &'a Lprs) -> impl Fn(pg_cluster::Error) -> ApiError + 'a {
     move |e| {
-        log!(lprs.logger, Level::Error, "{e}");
+        glitchtip::failure(operation, &e);
+        log!(local lprs.logger, Level::Error, "{e}");
         ApiError::server_error()
     }
 }
@@ -63,26 +65,32 @@ async fn handle(
         Ok(id_group) => id_group,
         Err(e) => return e.into_response(),
     };
-    let result = match method.as_str() {
-        "addStream" => add_stream(&lprs, id_group, &body).await,
-        "removeStream" => remove_stream(&lprs, id_group, &body).await,
-        "startWorkflow" => stream_id(&body).map(|ext_id| {
-            workflow::start_workflow(&lprs, vstream_key(id_group, &ext_id));
+    let request = dispatch(&lprs, &method, id_group, &body);
+    glitchtip::with_stream(id_group, None, request)
+        .await
+        .unwrap_or_else(IntoResponse::into_response)
+}
+
+async fn dispatch(lprs: &Arc<Lprs>, method: &str, id_group: i32, body: &Value) -> ApiResult {
+    match method {
+        "addStream" => add_stream(lprs, id_group, body).await,
+        "removeStream" => remove_stream(lprs, id_group, body).await,
+        "startWorkflow" => stream_id(body).map(|ext_id| {
+            workflow::start_workflow(lprs, vstream_key(id_group, &ext_id));
             no_content()
         }),
-        "stopWorkflow" => stream_id(&body).map(|ext_id| {
-            workflow::stop_workflow(&lprs, &vstream_key(id_group, &ext_id), false);
+        "stopWorkflow" => stream_id(body).map(|ext_id| {
+            workflow::stop_workflow(lprs, &vstream_key(id_group, &ext_id), false);
             no_content()
         }),
-        "listStreams" => list_streams(&lprs, id_group).await,
-        "getEventData" => get_event_data(&lprs, id_group, &body).await,
-        "setStreamDefaultConfig" => set_stream_default_config(&lprs, id_group, &body).await,
-        "getStreamDefaultConfig" => get_stream_default_config(&lprs, id_group).await,
+        "listStreams" => list_streams(lprs, id_group).await,
+        "getEventData" => get_event_data(lprs, id_group, body).await,
+        "setStreamDefaultConfig" => set_stream_default_config(lprs, id_group, body).await,
+        "getStreamDefaultConfig" => get_stream_default_config(lprs, id_group).await,
         "getSupportedPlateNumberFormats" => Ok(data_response(supported_plate_number_formats())),
-        "detectVehicleFootprints" => detect_vehicle_footprints(&lprs, id_group, &body).await,
+        "detectVehicleFootprints" => detect_vehicle_footprints(lprs, id_group, body).await,
         _ => Err(ApiError::bad_request("Method not found")),
-    };
-    result.unwrap_or_else(IntoResponse::into_response)
+    }
 }
 
 fn authorize(lprs: &Lprs, headers: &HeaderMap) -> Result<i32, ApiError> {
@@ -102,10 +110,6 @@ fn authorize(lprs: &Lprs, headers: &HeaderMap) -> Result<i32, ApiError> {
     Ok(id_group)
 }
 
-fn stream_id(body: &Value) -> Result<String, ApiError> {
-    Ok(converters::to_string(Some(require_member(body, "streamId")?), ""))
-}
-
 async fn add_stream(lprs: &Lprs, id_group: i32, body: &Value) -> ApiResult {
     let ext_id = stream_id(body)?;
     // An absent config is stored as SQL NULL, not as a JSON null, which would turn the merge with
@@ -117,7 +121,7 @@ async fn add_stream(lprs: &Lprs, id_group: i32, body: &Value) -> ApiResult {
         Some(_) => return Err(ApiError::bad_request("Invalid member `config`.")),
     };
 
-    let mut client = lprs.cluster.client(HostType::Master).await.map_err(db_error(lprs))?;
+    let mut client = lprs.cluster.client(HostType::Master).await.map_err(db_error("LPRS add stream", lprs))?;
     async {
         let transaction = client.transaction().await?;
         let existing = transaction
@@ -146,7 +150,7 @@ async fn add_stream(lprs: &Lprs, id_group: i32, body: &Value) -> ApiResult {
         transaction.commit().await
     }
     .await
-    .map_err(db_error(lprs))?;
+    .map_err(db_error("LPRS add stream", lprs))?;
     Ok(no_content())
 }
 
@@ -161,7 +165,7 @@ async fn remove_stream(lprs: &Lprs, id_group: i32, body: &Value) -> ApiResult {
             &[&id_group, &ext_id],
         )
         .await
-        .map_err(db_error(lprs))?;
+        .map_err(db_error("LPRS remove stream", lprs))?;
     Ok(no_content())
 }
 
@@ -174,7 +178,7 @@ async fn list_streams(lprs: &Lprs, id_group: i32) -> ApiResult {
             &[&id_group],
         )
         .await
-        .map_err(db_error(lprs))?;
+        .map_err(db_error("LPRS list streams", lprs))?;
     let streams = rows
         .iter()
         .map(|row| {
@@ -205,7 +209,7 @@ async fn get_event_data(lprs: &Lprs, id_group: i32, body: &Value) -> ApiResult {
                 &[&event_id],
             )
             .await
-            .map_err(db_error(lprs))?;
+            .map_err(db_error("LPRS get event data", lprs))?;
         let Some(row) = rows.first() else {
             return Ok(no_content());
         };
@@ -256,7 +260,7 @@ async fn get_event_data(lprs: &Lprs, id_group: i32, body: &Value) -> ApiResult {
             &[&id_vstream, &date, &before, &after],
         )
         .await
-        .map_err(db_error(lprs))?;
+        .map_err(db_error("LPRS get event data", lprs))?;
     Ok(match rows.first() {
         Some(row) => data_response(event_data(row.get(1), row.get(0))),
         None => no_content(),
@@ -278,7 +282,7 @@ async fn set_stream_default_config(lprs: &Lprs, id_group: i32, body: &Value) -> 
             &[&id_group, &values, &validated.nulls],
         )
         .await;
-    result.map_err(db_error(lprs))?;
+    result.map_err(db_error("LPRS set stream default config", lprs))?;
     Ok(no_content())
 }
 
@@ -287,7 +291,7 @@ async fn get_stream_default_config(lprs: &Lprs, id_group: i32) -> ApiResult {
         .cluster
         .query(HostType::Master, "select config from default_vstream_config where id_group = $1", &[&id_group])
         .await
-        .map_err(db_error(lprs))?;
+        .map_err(db_error("LPRS get stream default config", lprs))?;
     let config = rows.first().and_then(|row| row.get::<_, Option<Value>>(0));
     Ok(data_response(config.unwrap_or(Value::Null)))
 }
@@ -357,12 +361,12 @@ async fn detect_vehicle_footprints(lprs: &Lprs, id_group: i32, body: &Value) -> 
         .map_err(|e| match e {
             FetchError::Base64 => {
                 if config.logs(Level::Error) {
-                    log_to!(lprs.logger, Level::Error, "Error decoding image from BASE64: vstream_key = {key};");
+                    log_to!(local lprs.logger, Level::Error, "Error decoding image from BASE64: vstream_key = {key};");
                 }
                 ApiError::bad_request("Failed to decode Base64-encoded image from parameter screenshotUrl")
             }
             FetchError::Http(e) => {
-                stream_log!(stream, Level::Error, "url = {url};  {e}");
+                stream_log!(local stream, Level::Error, "url = {url};  {e}");
                 ApiError::bad_request("Failed to fetch image from parameter screenshotUrl")
             }
         })?;
@@ -370,13 +374,15 @@ async fn detect_vehicle_footprints(lprs: &Lprs, id_group: i32, body: &Value) -> 
     stream_log!(stream, Level::Trace, "image size = {} bytes", data.len());
     stream_log!(stream, Level::Trace, "before decoding the image");
     let image = tokio::task::block_in_place(|| imaging::decode(&data)).map_err(|e| {
-        stream_log!(stream, Level::Error, "{e:#}");
+        glitchtip::failure("Decode image", e.as_ref());
+        stream_log!(local stream, Level::Error, "{e:#}");
         ApiError::server_error()
     })?;
     stream_log!(stream, Level::Trace, "after decoding the image");
     stream_log!(stream, Level::Trace, "before inference UODNet");
     let vehicles = footprints::detect(&lprs.triton, &image, &config, stream).await.map_err(|e| {
-        stream_log!(stream, Level::Error, "{e:#}");
+        glitchtip::failure("Detect vehicle footprints", e.as_ref());
+        stream_log!(local stream, Level::Error, "{e:#}");
         ApiError::server_error()
     })?;
     stream_log!(stream, Level::Trace, "after inference UODNet");

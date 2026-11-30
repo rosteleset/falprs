@@ -9,6 +9,7 @@ mod fetch;
 mod files;
 mod frs;
 mod geometry;
+mod glitchtip;
 mod http_api;
 mod logging;
 mod lprs;
@@ -119,10 +120,27 @@ async fn main() -> Result<()> {
     rustls::crypto::ring::default_provider()
         .install_default()
         .map_err(|_| anyhow::anyhow!("can't install the TLS crypto provider"))?;
-    ignore_sigusr1()?;
     let config = Config::load(&config_path)?;
+    let reporter = config.glitchtip_dsn.as_deref().and_then(glitchtip::Reporter::start);
+    // Drain the panic report as well if the main task unwinds.
+    let result = futures::FutureExt::catch_unwind(std::panic::AssertUnwindSafe(run_with_logs(&config))).await;
+    if let Ok(Err(error)) = &result
+        && !error
+            .chain()
+            .any(|e| e.downcast_ref::<tokio::task::JoinError>().is_some_and(|join| join.is_panic()))
+    {
+        glitchtip::fatal_service_error(error.as_ref());
+    }
+    if let Some(reporter) = reporter {
+        reporter.shutdown().await;
+    }
+    result.unwrap_or_else(|panic| std::panic::resume_unwind(panic))
+}
+
+async fn run_with_logs(config: &Config) -> Result<()> {
+    ignore_sigusr1()?;
     let loggers = Arc::new(Loggers::new(&config.loggers)?);
-    let result = run(&config, &loggers).await;
+    let result = run(config, &loggers).await;
     // The writer threads are not waited for at exit: write what they still have queued
     tokio::task::block_in_place(|| loggers.flush_all());
     result

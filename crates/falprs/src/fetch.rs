@@ -15,7 +15,17 @@ pub enum FetchError {
     #[error("invalid Base64 image")]
     Base64,
     #[error("can't fetch image: {0}")]
-    Http(String),
+    Http(#[source] FrameHttpError),
+}
+
+#[derive(Debug, thiserror::Error)]
+pub enum FrameHttpError {
+    #[error("{0}")]
+    Request(#[source] reqwest::Error),
+    #[error("status {0}")]
+    Status(reqwest::StatusCode),
+    #[error("empty body")]
+    Empty,
 }
 
 const BASE64: GeneralPurpose = GeneralPurpose::new(
@@ -195,26 +205,35 @@ async fn get(client: &reqwest::Client, url: &str, credentials: Option<&(String, 
 /// Gets an image from `url`. HTTP requests are made up to `attempts` times, retrying on network
 /// errors and server errors; anything but a non-empty `200 OK` body is a failure.
 pub async fn fetch_image(client: &reqwest::Client, url: &str, attempts: u32, timeout: Duration) -> Result<Bytes, FetchError> {
+    get_image(client, url, attempts, timeout)
+        .await
+        .inspect_err(|e| crate::glitchtip::failure("Acquire frame", e))
+}
+
+async fn get_image(client: &reqwest::Client, url: &str, attempts: u32, timeout: Duration) -> Result<Bytes, FetchError> {
     if url.starts_with("data:") {
         return decode_data_url(url).map(Bytes::from);
     }
     let (url, credentials) = split_credentials(url);
-    let mut last_error = String::new();
-    for _ in 0..attempts.max(1) {
-        match get(client, &url, credentials.as_ref(), timeout).await {
+    let mut remaining = attempts.max(1);
+    loop {
+        let failure = match get(client, &url, credentials.as_ref(), timeout).await {
             Ok(response) if response.status() == reqwest::StatusCode::OK => {
-                let body = response.bytes().await.map_err(|e| FetchError::Http(e.to_string()))?;
+                let body = response.bytes().await.map_err(|e| FetchError::Http(FrameHttpError::Request(e)))?;
                 if body.is_empty() {
-                    return Err(FetchError::Http("empty body".to_string()));
+                    return Err(FetchError::Http(FrameHttpError::Empty));
                 }
                 return Ok(body);
             }
-            Ok(response) if response.status().is_server_error() => last_error = format!("status {}", response.status()),
-            Ok(response) => return Err(FetchError::Http(format!("status {}", response.status()))),
-            Err(e) => last_error = e.to_string(),
+            Ok(response) if response.status().is_server_error() => FrameHttpError::Status(response.status()),
+            Ok(response) => return Err(FetchError::Http(FrameHttpError::Status(response.status()))),
+            Err(e) => FrameHttpError::Request(e),
+        };
+        remaining -= 1;
+        if remaining == 0 {
+            return Err(FetchError::Http(failure));
         }
     }
-    Err(FetchError::Http(last_error))
 }
 
 #[cfg(test)]

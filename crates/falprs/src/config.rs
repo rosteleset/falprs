@@ -22,6 +22,7 @@ pub struct Config {
     pub port: u16,
     pub monitor_port: u16,
     pub loggers: HashMap<String, LoggerConfig>,
+    pub glitchtip_dsn: Option<String>,
     pub static_dir: PathBuf,
     /// The largest API request body accepted, in bytes.
     pub max_request_size: usize,
@@ -260,6 +261,7 @@ fn host_type<'de, D: Deserializer<'de>>(deserializer: D) -> Result<Option<HostTy
 struct File {
     server: ServerFile,
     logging: LoggingFile,
+    glitchtip: Option<GlitchTipFile>,
     inference: InferenceConfig,
     lprs: Option<LprsSettings>,
     frs: Option<FrsSettings>,
@@ -291,6 +293,12 @@ struct LoggingFile {
     default: LoggerFile,
     lprs: LoggerFile,
     frs: LoggerFile,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct GlitchTipFile {
+    dsn: Option<toml::Value>,
 }
 
 #[derive(Deserialize, Default)]
@@ -532,6 +540,9 @@ impl Config {
             port: file.server.port,
             monitor_port: file.server.monitor_port,
             loggers,
+            glitchtip_dsn: file
+                .glitchtip
+                .map(|g| g.dsn.as_ref().and_then(toml::Value::as_str).unwrap_or_default().to_owned()),
             static_dir: file.server.static_dir,
             max_request_size: file.server.max_request_size,
             inference: file.inference,

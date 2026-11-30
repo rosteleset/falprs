@@ -28,7 +28,8 @@ use super::workflow::{self, TaskData, TaskType};
 use crate::config::FrsSettings;
 use crate::converters;
 use crate::files;
-use crate::http_api::{ApiError, ApiResult, clipped_json, data_response, no_content, require_member, validate_config};
+use crate::glitchtip;
+use crate::http_api::{ApiError, ApiResult, clipped_json, data_response, no_content, require_member, stream_id, validate_config};
 use crate::log;
 use crate::logging::Level;
 use falprs::similarity;
@@ -41,16 +42,18 @@ pub fn router(frs: Arc<Frs>) -> Router {
 const UNKNOWN_METHOD: &str = "Unknown API method";
 
 /// Turns a database error into the internal server error answer, logging it.
-fn db_error(frs: &Frs) -> impl Fn(pg_cluster::Error) -> ApiError + '_ {
+fn db_error<'a>(operation: &'static str, frs: &'a Frs) -> impl Fn(pg_cluster::Error) -> ApiError + 'a {
     move |e| {
-        log!(frs.logger, Level::Error, "{e}");
+        glitchtip::failure(operation, &e);
+        log!(local frs.logger, Level::Error, "{e}");
         ApiError::server_error()
     }
 }
 
-fn pg_error(frs: &Frs) -> impl Fn(pg_cluster::tokio_postgres::Error) -> ApiError + '_ {
+fn pg_error<'a>(operation: &'static str, frs: &'a Frs) -> impl Fn(pg_cluster::tokio_postgres::Error) -> ApiError + 'a {
     move |e| {
-        log!(frs.logger, Level::Error, "{}", pg_cluster::error_message(&e));
+        glitchtip::failure(operation, &e);
+        log!(local frs.logger, Level::Error, "{}", pg_cluster::error_message(&e));
         ApiError::server_error()
     }
 }
@@ -147,10 +150,14 @@ async fn handle_sg_method(frs: &Arc<Frs>, method: &str, auth: &str, body: &Value
         return Err(ApiError::unauthorized());
     }
     let token = bearer_token(auth)?;
-    let id_sgroup = frs.sg_config.get().by_token.get(token).map_or(-1, |sg| sg.id_special_group);
-    if id_sgroup <= 0 {
+    let groups = frs.sg_config.get();
+    let Some(group) = groups.by_token.get(token).filter(|sg| sg.id_special_group > 0) else {
         return Err(ApiError::unauthorized());
-    }
+    };
+    glitchtip::with_stream(group.id_group, None, dispatch_sg(frs, method, group.id_special_group, body)).await
+}
+
+async fn dispatch_sg(frs: &Arc<Frs>, method: &str, id_sgroup: i32, body: &Value) -> ApiResult {
     match method {
         "sgDeleteFaces" => sg_delete_faces(frs, id_sgroup, body).await.map(|()| no_content()),
         "sgUpdateGroup" => sg_update_group(frs, id_sgroup, body).await.map(|()| no_content()),
@@ -175,6 +182,10 @@ async fn handle_method(frs: &Arc<Frs>, method: &str, auth: &str, body: &Value) -
         return Err(ApiError::unauthorized());
     }
 
+    glitchtip::with_stream(id_group, None, dispatch(frs, method, id_group, body)).await
+}
+
+async fn dispatch(frs: &Arc<Frs>, method: &str, id_group: i32, body: &Value) -> ApiResult {
     let done = |result: Result<(), ApiError>| result.map(|()| no_content());
     let data = |result: Result<Value, ApiError>| result.map(data_response);
     match method {
@@ -244,10 +255,6 @@ fn optional_face_ids(body: &Value) -> Result<Vec<i32>, ApiError> {
     }
 }
 
-fn stream_id(body: &Value) -> Result<String, ApiError> {
-    Ok(converters::to_string(Some(require_member(body, "streamId")?), ""))
-}
-
 /// An optional string member; anything but a string or null is an error, as with userver's
 /// `As<std::optional<std::string>>`.
 fn optional_string(body: &Value, member: &str) -> Result<Option<String>, ApiError> {
@@ -285,7 +292,7 @@ async fn vstream_id(frs: &Frs, id_group: i32, vstream_ext: &str) -> Result<i32, 
             &[&id_group, &vstream_ext],
         )
         .await
-        .map_err(db_error(frs))?;
+        .map_err(db_error("FRS vstream id", frs))?;
     Ok(row.map_or(-1, |row| row.get(0)))
 }
 
@@ -298,7 +305,7 @@ async fn vstream_ext(frs: &Frs, id_group: i32, id_vstream: i32) -> Result<String
             &[&id_group, &id_vstream],
         )
         .await
-        .map_err(db_error(frs))?;
+        .map_err(db_error("FRS vstream ext", frs))?;
     Ok(row.map(|row| row.get(0)).unwrap_or_default())
 }
 
@@ -394,7 +401,7 @@ async fn add_stream(frs: &Frs, id_group: i32, body: &Value) -> Result<(), ApiErr
         _ => None,
     };
 
-    let mut client = frs.cluster.client(HostType::Master).await.map_err(db_error(frs))?;
+    let mut client = frs.cluster.client(HostType::Master).await.map_err(db_error("FRS add stream", frs))?;
     let result: Result<(), pg_cluster::Error> = async {
         let transaction = client.transaction().await?;
         let existing = transaction
@@ -448,11 +455,11 @@ async fn add_stream(frs: &Frs, id_group: i32, body: &Value) -> Result<(), ApiErr
         transaction.commit().await
     }
     .await;
-    result.map_err(db_error(frs))
+    result.map_err(db_error("FRS add stream", frs))
 }
 
 async fn list_streams(frs: &Frs, id_group: i32) -> Result<Value, ApiError> {
-    let mut client = frs.cluster.client(HostType::Master).await.map_err(db_error(frs))?;
+    let mut client = frs.cluster.client(HostType::Master).await.map_err(db_error("FRS list streams", frs))?;
     let (streams, faces) = async {
         let transaction = client.transaction().await?;
         let streams = transaction
@@ -483,7 +490,7 @@ async fn list_streams(frs: &Frs, id_group: i32) -> Result<Value, ApiError> {
         Ok::<_, pg_cluster::Error>((streams, faces))
     }
     .await
-    .map_err(db_error(frs))?;
+    .map_err(db_error("FRS list streams", frs))?;
 
     let mut faces_by_stream: HashMap<String, Vec<i32>> = HashMap::new();
     for row in &faces {
@@ -579,7 +586,6 @@ async fn best_quality(frs: &Frs, id_group: i32, body: &Value) -> Result<Value, A
             "Required members `eventId` or `streamId` and `date` not found or invalid.",
         ));
     }
-    let ext = is_present(body, "streamId").then(|| converters::to_string(body.get("streamId"), ""));
     let ext_event_uuid = match body.get("uuid") {
         None | Some(Value::Null) => String::new(),
         Some(Value::String(text)) => text.clone(),
@@ -612,9 +618,10 @@ async fn best_quality(frs: &Frs, id_group: i32, body: &Value) -> Result<Value, A
                 &[&id_group, &id_log],
             )
             .await
-            .map_err(db_error(frs))?,
+            .map_err(db_error("FRS best quality", frs))?,
         None => {
-            let ext = ext.unwrap_or_default();
+            let ext = converters::to_string(body.get("streamId"), "");
+            glitchtip::set_stream_id(&ext);
             let Some((before, after)) = frs.vstreams_config.get().get(&vstream_key(id_group, &ext)).map(|config| {
                 (
                     config.best_quality_interval_before.as_millis() as i64,
@@ -652,7 +659,7 @@ async fn best_quality(frs: &Frs, id_group: i32, body: &Value) -> Result<Value, A
                     &[&id_vstream, &date, &before, &after],
                 )
                 .await
-                .map_err(db_error(frs))?
+                .map_err(db_error("FRS best quality", frs))?
         }
     };
     let Some(row) = row else {
@@ -666,7 +673,7 @@ async fn best_quality(frs: &Frs, id_group: i32, body: &Value) -> Result<Value, A
             row.try_get::<_, i16>(6)?,
         ))
     })();
-    let (id_event_log, screenshot, [left, top, width, height], copy_data) = values.map_err(pg_error(frs))?;
+    let (id_event_log, screenshot, [left, top, width, height], copy_data) = values.map_err(pg_error("FRS best quality", frs))?;
     if do_copy_event_data && copy_data == workflow::COPY_EVENT_DATA_NONE && !ext_event_uuid.is_empty() {
         frs.cluster
             .execute(
@@ -675,7 +682,7 @@ async fn best_quality(frs: &Frs, id_group: i32, body: &Value) -> Result<Value, A
                 &[&workflow::COPY_EVENT_DATA_SCHEDULED, &ext_event_uuid, &id_event_log],
             )
             .await
-            .map_err(db_error(frs))?;
+            .map_err(db_error("FRS best quality", frs))?;
     }
     Ok(json!({"screenshot": screenshot, "left": left, "top": top, "width": width, "height": height}))
 }
@@ -687,7 +694,7 @@ async fn add_faces(frs: &Frs, id_group: i32, body: &Value) -> Result<(), ApiErro
     if faces.is_empty() || id_vstream <= 0 {
         return Ok(());
     }
-    let mut client = frs.cluster.client(HostType::Master).await.map_err(db_error(frs))?;
+    let mut client = frs.cluster.client(HostType::Master).await.map_err(db_error("FRS add faces", frs))?;
     async {
         let transaction = client.transaction().await?;
         for id_descriptor in &faces {
@@ -698,7 +705,7 @@ async fn add_faces(frs: &Frs, id_group: i32, body: &Value) -> Result<(), ApiErro
         transaction.commit().await
     }
     .await
-    .map_err(db_error(frs))
+    .map_err(db_error("FRS add faces", frs))
 }
 
 async fn remove_faces(frs: &Frs, id_group: i32, body: &Value) -> Result<(), ApiError> {
@@ -708,7 +715,7 @@ async fn remove_faces(frs: &Frs, id_group: i32, body: &Value) -> Result<(), ApiE
     if faces.is_empty() || id_vstream <= 0 {
         return Ok(());
     }
-    let mut client = frs.cluster.client(HostType::Master).await.map_err(db_error(frs))?;
+    let mut client = frs.cluster.client(HostType::Master).await.map_err(db_error("FRS remove faces", frs))?;
     async {
         let transaction = client.transaction().await?;
         for id_descriptor in &faces {
@@ -723,7 +730,7 @@ async fn remove_faces(frs: &Frs, id_group: i32, body: &Value) -> Result<(), ApiE
         transaction.commit().await
     }
     .await
-    .map_err(db_error(frs))
+    .map_err(db_error("FRS remove faces", frs))
 }
 
 async fn remove_stream(frs: &Frs, id_group: i32, body: &Value) -> Result<(), ApiError> {
@@ -732,7 +739,7 @@ async fn remove_stream(frs: &Frs, id_group: i32, body: &Value) -> Result<(), Api
     if id_vstream <= 0 {
         return Ok(());
     }
-    let mut client = frs.cluster.client(HostType::Master).await.map_err(db_error(frs))?;
+    let mut client = frs.cluster.client(HostType::Master).await.map_err(db_error("FRS remove stream", frs))?;
     async {
         let transaction = client.transaction().await?;
         transaction
@@ -750,7 +757,7 @@ async fn remove_stream(frs: &Frs, id_group: i32, body: &Value) -> Result<(), Api
         transaction.commit().await
     }
     .await
-    .map_err(db_error(frs))
+    .map_err(db_error("FRS remove stream", frs))
 }
 
 async fn list_all_faces(frs: &Frs, id_group: i32) -> Result<Value, ApiError> {
@@ -772,7 +779,7 @@ async fn list_all_faces(frs: &Frs, id_group: i32) -> Result<Value, ApiError> {
             &[&id_group],
         )
         .await
-        .map_err(db_error(frs))?;
+        .map_err(db_error("FRS list all faces", frs))?;
     Ok(Value::Array(rows.iter().map(|row| json!(row.get::<_, i32>(0))).collect()))
 }
 
@@ -810,7 +817,7 @@ async fn cluster_faces_by_similarity(frs: &Frs, id_group: i32, body: &Value) -> 
             &[&id_group, &faces],
         )
         .await
-        .map_err(db_error(frs))?;
+        .map_err(db_error("FRS cluster faces by similarity", frs))?;
     let descriptors = stored_descriptors(&rows);
     let available: Vec<i32> = faces.into_iter().filter(|id| descriptors.contains_key(id)).collect();
 
@@ -864,7 +871,7 @@ async fn delete_faces(frs: &Frs, id_group: i32, body: &Value) -> Result<(), ApiE
     if faces.is_empty() {
         return Ok(());
     }
-    let mut client = frs.cluster.client(HostType::Master).await.map_err(db_error(frs))?;
+    let mut client = frs.cluster.client(HostType::Master).await.map_err(db_error("FRS delete faces", frs))?;
     async {
         let transaction = client.transaction().await?;
         for id_descriptor in &faces {
@@ -900,7 +907,7 @@ async fn delete_faces(frs: &Frs, id_group: i32, body: &Value) -> Result<(), ApiE
         transaction.commit().await
     }
     .await
-    .map_err(db_error(frs))
+    .map_err(db_error("FRS delete faces", frs))
 }
 
 async fn get_events(frs: &Frs, id_group: i32, body: &Value) -> Result<Value, ApiError> {
@@ -936,7 +943,7 @@ async fn get_events(frs: &Frs, id_group: i32, body: &Value) -> Result<Value, Api
             &[&id_vstream, &date_start, &date_end],
         )
         .await
-        .map_err(db_error(frs))?;
+        .map_err(db_error("FRS get events", frs))?;
     let events = rows
         .iter()
         .map(|row| {
@@ -954,7 +961,7 @@ async fn get_events(frs: &Frs, id_group: i32, body: &Value) -> Result<Value, Api
             Ok(Value::Object(event))
         })
         .collect::<Result<Vec<_>, pg_cluster::tokio_postgres::Error>>()
-        .map_err(pg_error(frs))?;
+        .map_err(pg_error("FRS get events", frs))?;
     Ok(Value::Array(events))
 }
 
@@ -1044,7 +1051,8 @@ async fn add_special_group(frs: &Frs, id_group: i32, body: &Value) -> Result<Val
     match result {
         Ok(row) => Ok(json!({"groupId": row.get::<_, i32>(0), "accessApiToken": row.get::<_, String>(1)})),
         Err(e) => {
-            log!(frs.logger, Level::Error, "{e}");
+            glitchtip::failure("Add special group", &e);
+            log!(local frs.logger, Level::Error, "{e}");
             if e.is_unique_violation() {
                 Err(ApiError::bad_request("A special group with this name already exists."))
             } else {
@@ -1090,13 +1098,13 @@ async fn update_special_group(frs: &Frs, id_group: i32, body: &Value) -> Result<
             &[&group_name, &max_descriptor_count, &id_group, &id_sgroup],
         )
         .await
-        .map_err(db_error(frs))?;
+        .map_err(db_error("FRS update special group", frs))?;
     Ok(())
 }
 
 async fn delete_special_group(frs: &Frs, id_group: i32, body: &Value) -> Result<(), ApiError> {
     let id_sgroup = special_group_id(body)?;
-    let mut client = frs.cluster.client(HostType::Master).await.map_err(db_error(frs))?;
+    let mut client = frs.cluster.client(HostType::Master).await.map_err(db_error("FRS delete special group", frs))?;
     async {
         let transaction = client.transaction().await?;
         // Rows are only marked as deleted here and removed later by a maintenance task.
@@ -1145,7 +1153,7 @@ async fn delete_special_group(frs: &Frs, id_group: i32, body: &Value) -> Result<
         transaction.commit().await
     }
     .await
-    .map_err(db_error(frs))
+    .map_err(db_error("FRS delete special group", frs))
 }
 
 async fn list_special_groups(frs: &Frs, id_group: i32) -> Result<Value, ApiError> {
@@ -1157,7 +1165,7 @@ async fn list_special_groups(frs: &Frs, id_group: i32) -> Result<Value, ApiError
             &[&id_group],
         )
         .await
-        .map_err(db_error(frs))?;
+        .map_err(db_error("FRS list special groups", frs))?;
     let groups = rows
         .iter()
         .map(|row| {
@@ -1188,13 +1196,17 @@ async fn set_config(frs: &Frs, id_group: i32, body: &Value, table: &str) -> Resu
     frs.cluster
         .execute(HostType::Master, &query, &[&id_group, &values, &validated.nulls])
         .await
-        .map_err(db_error(frs))?;
+        .map_err(db_error("FRS set config", frs))?;
     Ok(())
 }
 
 async fn get_config(frs: &Frs, id_group: i32, table: &str) -> Result<Value, ApiError> {
     let query = format!("select config from {table} where id_group = $1");
-    let row = frs.cluster.query_opt(HostType::Master, &query, &[&id_group]).await.map_err(db_error(frs))?;
+    let row = frs
+        .cluster
+        .query_opt(HostType::Master, &query, &[&id_group])
+        .await
+        .map_err(db_error("FRS get config", frs))?;
     Ok(row.and_then(|row| row.get::<_, Option<Value>>(0)).unwrap_or(Value::Null))
 }
 
@@ -1226,7 +1238,7 @@ async fn sg_delete_faces(frs: &Frs, id_sgroup: i32, body: &Value) -> Result<(), 
     if faces.is_empty() {
         return Ok(());
     }
-    let mut client = frs.cluster.client(HostType::Master).await.map_err(db_error(frs))?;
+    let mut client = frs.cluster.client(HostType::Master).await.map_err(db_error("FRS sg delete faces", frs))?;
     async {
         let transaction = client.transaction().await?;
         for id_descriptor in &faces {
@@ -1256,7 +1268,7 @@ async fn sg_delete_faces(frs: &Frs, id_sgroup: i32, body: &Value) -> Result<(), 
         transaction.commit().await
     }
     .await
-    .map_err(db_error(frs))
+    .map_err(db_error("FRS sg delete faces", frs))
 }
 
 async fn sg_list_faces(frs: &Frs, id_sgroup: i32) -> Result<Value, ApiError> {
@@ -1282,7 +1294,7 @@ async fn sg_list_faces(frs: &Frs, id_sgroup: i32) -> Result<Value, ApiError> {
             &[&id_sgroup],
         )
         .await
-        .map_err(db_error(frs))?;
+        .map_err(db_error("FRS sg list faces", frs))?;
     Ok(Value::Array(
         rows.iter()
             .map(|row| json!({"faceId": row.get::<_, i32>(0), "faceImage": row.get::<_, String>(1)}))
@@ -1299,7 +1311,7 @@ async fn sg_update_group(frs: &Frs, id_sgroup: i32, body: &Value) -> Result<(), 
             &[&id_sgroup, &callback_url],
         )
         .await
-        .map_err(db_error(frs))?;
+        .map_err(db_error("FRS sg update group", frs))?;
     Ok(())
 }
 
@@ -1312,7 +1324,7 @@ async fn sg_renew_token(frs: &Frs, id_sgroup: i32) -> Result<Value, ApiError> {
             &[&id_sgroup],
         )
         .await
-        .map_err(db_error(frs))?;
+        .map_err(db_error("FRS sg renew token", frs))?;
     Ok(json!({"accessApiToken": row.get::<_, String>(0)}))
 }
 
@@ -1426,7 +1438,7 @@ async fn sg_search_faces(frs: &Arc<Frs>, id_sgroup: i32, body: &Value) -> Result
             &[&id_sgroup, &faces],
         )
         .await
-        .map_err(db_error(frs))?;
+        .map_err(db_error("FRS sg search faces", frs))?;
     let descriptors = stored_descriptors(&rows);
     let results = search_files(&frs.local, id_group, &descriptors, threshold, (date_start, date_end), (flag_logs, flag_events)).await;
     Ok(Value::Array(
@@ -1607,7 +1619,7 @@ async fn get_barcode_event(frs: &Frs, id_group: i32, body: &Value) -> Result<Val
                 &[&event_id],
             )
             .await
-            .map_err(db_error(frs))?;
+            .map_err(db_error("FRS get barcode event", frs))?;
         let Some(row) = row else {
             return Ok(Value::Null);
         };
@@ -1658,7 +1670,7 @@ async fn get_barcode_event(frs: &Frs, id_group: i32, body: &Value) -> Result<Val
             &[&id_vstream, &date, &before, &after],
         )
         .await
-        .map_err(db_error(frs))?;
+        .map_err(db_error("FRS get barcode event", frs))?;
     match row {
         Some(row) => event_data(row.get(1), row.get(0)),
         None => Ok(Value::Null),

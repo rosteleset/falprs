@@ -10,6 +10,7 @@ use image::RgbImage;
 
 use super::vstream_config::{ModelConfig, VStreamConfig, WorkAreaPolygon};
 use crate::geometry::{BBox, area, distance, has_intersection, intersection_area, iou};
+use crate::glitchtip;
 use crate::imaging::{crop, perspective_transform, prepare_lpc, prepare_vc, prepare_yolo, region_in_image, warp_perspective};
 use crate::log;
 use crate::logging::{Level, StreamLog};
@@ -105,7 +106,8 @@ async fn infer_all(triton: &Triton, requests: Vec<Option<InferRequest<'_>>>, log
         .enumerate()
         .filter(|(index, output)| output.is_none() && responses[*index].is_some())
     {
-        log!(log.logger, Level::Error, "Error! Unable to receive inference result (vindex = {index})");
+        glitchtip::message(Level::Error, "Receive inference result", "missing model output");
+        log!(local log.logger, Level::Error, "Error! Unable to receive inference result (vindex = {index})");
     }
     Ok(outputs)
 }
@@ -157,7 +159,8 @@ pub async fn detect_vehicles(triton: &Triton, image: &RgbImage, config: &VStream
     let outputs = triton.infer(request(&config.vd_net, tensor, config)).await?;
     stream_log!(log, Level::Trace, "after inference VDNet");
     let Some(output) = outputs.first() else {
-        log!(log.logger, Level::Error, "Error! Unable to receive inference result");
+        glitchtip::message(Level::Error, "Receive inference result", "missing model output");
+        log!(local log.logger, Level::Error, "Error! Unable to receive inference result");
         return Ok(Vec::new());
     };
     stream_log!(log, Level::Debug, "inference VDNet OK");
