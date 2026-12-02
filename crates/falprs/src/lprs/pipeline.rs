@@ -574,9 +574,17 @@ fn trim_to_seven(number: &str) -> Option<&str> {
     number.get(..7)
 }
 
-/// Belarusian format `NNNN LL N`.
+/// Belarusian formats: `NNNN LL N` for passenger cars and `LL NNNN N` for trucks and buses.
 fn check_by(number: &str) -> Option<String> {
-    let number = trim_to_seven(number)?;
+    let first_digit = number.find(|c: char| c.is_ascii_digit())?;
+    let from_digit = &number[first_digit..];
+    if let Some(digits) = from_digit.get(..5)
+        && digits.bytes().all(|c| c.is_ascii_digit())
+    {
+        let letters = number.get(first_digit.checked_sub(2)?..first_digit)?;
+        return letters.chars().all(|c| BY_LETTERS.contains(c)).then(|| format!("{letters}{digits}"));
+    }
+    let number = from_digit.get(..7)?;
     let valid = number.chars().enumerate().all(|(i, c)| match i {
         4 | 5 => BY_LETTERS.contains(c),
         _ => c.is_ascii_digit(),
@@ -793,6 +801,13 @@ mod tests {
         check("O588-OA68", PLATE_CLASS_RU_1A, &[("O588OA68", PLATE_CLASS_RU_1A)]);
         check("1234AB7", PLATE_CLASS_RU_1, &[("1234AB7", PLATE_CLASS_BY)]);
         check("1234AB7", PLATE_CLASS_AM_2, &[("1234AB7", PLATE_CLASS_BY)]);
+        check("BY0123IK7X", PLATE_CLASS_BY, &[("0123IK7", PLATE_CLASS_BY)]);
+        check("IK01237", PLATE_CLASS_BY, &[("IK01237", PLATE_CLASS_BY)]);
+        check("IK01237", PLATE_CLASS_AM, &[("IK01237", PLATE_CLASS_BY)]);
+        check("BYIK01237X", PLATE_CLASS_BY, &[("IK01237", PLATE_CLASS_BY)]);
+        check("IZ01237", PLATE_CLASS_BY, &[]);
+        check("IK0123", PLATE_CLASS_BY, &[]);
+        check("IK0123A", PLATE_CLASS_BY, &[]);
         check("12AB345", PLATE_CLASS_RU_1, &[("12AB345", PLATE_CLASS_AM)]);
         check("12AB345", PLATE_CLASS_RU_1A, &[("12AB345", PLATE_CLASS_AM_2)]);
         check("O588-OA68", PLATE_CLASS_AM_2, &[("O588OA68", PLATE_CLASS_RU_1A)]);
