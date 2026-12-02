@@ -5,6 +5,7 @@
 //! section (`[lprs]`, `[frs]`).
 
 use std::collections::HashMap;
+use std::net::IpAddr;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
@@ -23,6 +24,7 @@ pub struct Config {
     pub monitor_port: u16,
     pub loggers: HashMap<String, LoggerConfig>,
     pub glitchtip_dsn: Option<String>,
+    pub glitchtip_node_ip: Option<IpAddr>,
     pub static_dir: PathBuf,
     /// The largest API request body accepted, in bytes.
     pub max_request_size: usize,
@@ -296,9 +298,10 @@ struct LoggingFile {
 }
 
 #[derive(Deserialize)]
-#[serde(deny_unknown_fields)]
+#[serde(deny_unknown_fields, rename_all = "kebab-case")]
 struct GlitchTipFile {
     dsn: Option<toml::Value>,
+    node_ip: Option<IpAddr>,
 }
 
 #[derive(Deserialize, Default)]
@@ -542,7 +545,9 @@ impl Config {
             loggers,
             glitchtip_dsn: file
                 .glitchtip
+                .as_ref()
                 .map(|g| g.dsn.as_ref().and_then(toml::Value::as_str).unwrap_or_default().to_owned()),
+            glitchtip_node_ip: file.glitchtip.and_then(|g| g.node_ip),
             static_dir: file.server.static_dir,
             max_request_size: file.server.max_request_size,
             inference: file.inference,

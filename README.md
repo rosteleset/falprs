@@ -262,6 +262,8 @@ The project configuration is in the *config.toml* file in the working directory 
 
 To send errors and Rust panics to GlitchTip, set `dsn` in the optional `[glitchtip]` section of the service config and restart FALPRS. Errors and critical failures are reported independently of local log levels. Each occurrence identifies the affected stream group and stream ID when available. Detailed frame logs stay local. Delivery uses a bounded background queue and reports can be lost during an outage.
 
+To filter reports by cluster node, set `node-ip` in the same section to that node's IPv4 or IPv6 address. FALPRS then adds the `node_ip` tag to every report. Occurrences of the same error across nodes share one error group.
+
 The video stream configs (the *config* member of **addStream**), the default video stream configs (**setStreamDefaultConfig**) and the FRS common config (**setCommonConfig**) are checked when they are set, against the parameter descriptions in *docs/openapi.yaml*: a value of another type, format or range is answered with code 400 naming the parameter, unknown parameters are dropped (the service writes a warning to its log), and a parameter set to *null* is removed, so that its default applies again. Numbers may also be given as strings and durations as a number of seconds; values are stored in their canonical form. A stored value the service cannot use is replaced with its default, with a warning in the log.
 
 To start the container with **Triton Inference Server**, execute the command:

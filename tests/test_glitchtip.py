@@ -193,6 +193,21 @@ def test_startup_and_command_scope(tmp_path, receiver):
         assert_delivery_budget(responsive, stalled)
 
 
+@pytest.mark.parametrize("node_ip", [None, "192.0.2.12", "2001:db8::13"])
+def test_node_ip_tag(tmp_path, receiver, node_ip):
+    settings = setting(receiver.dsn)
+    if node_ip is not None:
+        settings += f'node-ip = "{node_ip}"\n'
+    with socket.socket() as busy:
+        busy.bind(("0.0.0.0", 0))
+        busy.listen()
+        path, _ = config(tmp_path, settings, busy.getsockname()[1])
+        failed_start(path)
+    report, = receiver.reports
+    assert report["fingerprint"] == ["Run service", "address in use"]
+    assert report.get("tags", {}) == ({"node_ip": node_ip} if node_ip else {})
+
+
 def test_fatal_startup_with_slow_dns(tmp_path, receiver):
     resolver = tmp_path / "slow_dns.so"
     subprocess.run(["cc", "-shared", "-fPIC", ROOT / "tests/slow_glitchtip_dns.c", "-o", resolver, "-ldl"], check=True)

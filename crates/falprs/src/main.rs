@@ -121,7 +121,10 @@ async fn main() -> Result<()> {
         .install_default()
         .map_err(|_| anyhow::anyhow!("can't install the TLS crypto provider"))?;
     let config = Config::load(&config_path)?;
-    let reporter = config.glitchtip_dsn.as_deref().and_then(glitchtip::Reporter::start);
+    let reporter = config
+        .glitchtip_dsn
+        .as_deref()
+        .and_then(|dsn| glitchtip::Reporter::start(dsn, config.glitchtip_node_ip));
     // Drain the panic report as well if the main task unwinds.
     let result = futures::FutureExt::catch_unwind(std::panic::AssertUnwindSafe(run_with_logs(&config))).await;
     if let Ok(Err(error)) = &result

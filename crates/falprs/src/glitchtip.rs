@@ -3,6 +3,7 @@
 use std::borrow::Cow;
 use std::cell::OnceCell;
 use std::error::Error;
+use std::net::IpAddr;
 use std::sync::OnceLock;
 use std::time::Duration;
 
@@ -186,7 +187,7 @@ pub struct Reporter {
 }
 
 impl Reporter {
-    pub fn start(dsn: &str) -> Option<Self> {
+    pub fn start(dsn: &str, node_ip: Option<IpAddr>) -> Option<Self> {
         let Some((url, auth)) = endpoint(dsn) else {
             eprintln!("Warning: invalid GlitchTip DSN, remote error reporting disabled");
             return None;
@@ -212,7 +213,7 @@ impl Reporter {
                     .post(url.clone())
                     .header("X-Sentry-Auth", &auth)
                     .header("Content-Type", "application/x-sentry-envelope")
-                    .body(report.envelope())
+                    .body(report.envelope(node_ip))
                     .send()
                     .await;
             }
@@ -264,15 +265,18 @@ impl Reporter {
 }
 
 impl Report {
-    fn envelope(self) -> String {
+    fn envelope(self, node_ip: Option<IpAddr>) -> String {
         let id = uuid::Uuid::new_v4().simple().to_string();
         let mut event = json!({
             "event_id": id, "timestamp": self.time.to_rfc3339(), "platform": "native", "level": self.level,
             "release": env!("CARGO_PKG_VERSION"), "message": format!("{}: {}", self.operation, self.reason),
             "fingerprint": [self.operation, self.reason],
         });
+        if let Some(ip) = node_ip {
+            event["tags"]["node_ip"] = json!(ip);
+        }
         if let Some((group, stream)) = self.stream {
-            event["tags"] = json!({"stream_group": group.to_string()});
+            event["tags"]["stream_group"] = Value::String(group.to_string());
             if let Some(id) = stream {
                 event["tags"]["stream_id"] = Value::String(id);
             }
@@ -329,7 +333,7 @@ mod tests {
         }
         let router = Router::new().route("/api/42/envelope/", post(receive)).with_state(events);
         tokio::spawn(async move { axum::serve(listener, router).await.unwrap() });
-        let reporter = Reporter::start(&format!("http://test@127.0.0.1:{port}/42")).unwrap();
+        let reporter = Reporter::start(&format!("http://test@127.0.0.1:{port}/42"), Some([192, 0, 2, 12].into())).unwrap();
         let journal = std::env::temp_dir().join(format!("falprs-panic-{}.log", uuid::Uuid::new_v4()));
         let loggers = Loggers::new(&std::collections::HashMap::from([(
             "default".into(),
@@ -371,6 +375,9 @@ mod tests {
         assert!(local.contains("private-frame one") && local.contains("private-frame two"));
         assert_eq!(reports[0]["level"], "fatal");
         assert_eq!(reports[4]["level"], "error");
+        for report in &reports {
+            assert_eq!(report["tags"]["node_ip"], "192.0.2.12");
+        }
         assert_eq!(reports[1]["fingerprint"], reports[2]["fingerprint"]);
         assert_ne!(reports[1]["fingerprint"], reports[3]["fingerprint"]);
         for (report, id) in reports[1..3].iter().zip(["one", "two"]) {

@@ -21,6 +21,7 @@ shared-memory-limit = 2147483648                # The most shared memory for the
 # Uncomment to send errors and Rust panics to a GlitchTip project.
 # [glitchtip]
 # dsn = "https://PUBLIC_KEY@glitchtip.example.org/1"
+# node-ip = "192.0.2.12"  # Optional IPv4 or IPv6 address of this FALPRS node
 
 [logging.default]
 file = "/var/log/falprs/log.txt"
