@@ -664,8 +664,8 @@ async fn pipeline_body(ctx: &mut Run<'_>, url: &str) -> Result<Flow> {
 
         let laplacian = imaging::variance_of_laplacian(&aligned_face);
         face_data[index].laplacian = laplacian;
-        if ctx.logs(Level::Trace) {
-            log_to!(frs.logger, Level::Trace, "vstream_key = {key};  laplacian = {laplacian:.2}");
+        if ctx.logs(Level::Info) {
+            log_to!(frs.logger, Level::Info, "vstream_key = {key};  laplacian = {laplacian:.2}");
         }
         if laplacian < f64::from(config.blur) || laplacian > f64::from(config.blur_max) {
             if ctx.logs(Level::Trace) {
