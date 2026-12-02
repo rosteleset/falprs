@@ -369,6 +369,7 @@ async fn statement_timeout_cancels_the_statement_only() {
 
 #[tokio::test(flavor = "multi_thread")]
 async fn network_timeout_closes_connections_to_a_hung_host() {
+    const POOL_SIZE: usize = 10;
     let test = TestCluster::start(false);
     let (log, lines) = log_lines();
     let command_control = CommandControl {
@@ -376,24 +377,25 @@ async fn network_timeout_closes_connections_to_a_hung_host() {
         statement_timeout: Some(Duration::from_secs(5)),
     };
     let settings = ClusterSettings {
-        max_pool_size: 10,
+        max_pool_size: POOL_SIZE,
         command_control,
         log,
         ..settings()
     };
     let cluster = Cluster::connect(&test.dsn(), settings).await.unwrap();
 
-    // Fill the pool with connections
-    let sleeps = (0..10).map(|_| cluster.query(HostType::Master, "SELECT pg_sleep(0.3)", &[]));
-    for result in futures::future::join_all(sleeps).await {
-        result.unwrap();
+    // Hold each client until every pool slot has its own connection.
+    let mut clients = Vec::new();
+    for _ in 0..POOL_SIZE {
+        clients.push(cluster.client(HostType::Master).await.unwrap());
     }
+    drop(clients);
     let port = test.primary.port();
-    assert!(connections_to(port) >= 10);
+    assert!(connections_to(port) >= POOL_SIZE);
 
     test.primary.pause();
     let started = Instant::now();
-    let requests = (0..10).map(|_| cluster.query(HostType::Master, "SELECT 1", &[]));
+    let requests = (0..POOL_SIZE).map(|_| cluster.query(HostType::Master, "SELECT 1", &[]));
     for result in futures::future::join_all(requests).await {
         assert!(matches!(result, Err(Error::NetworkTimeout(_))), "{result:?}");
     }
