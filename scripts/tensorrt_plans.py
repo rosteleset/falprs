@@ -1,9 +1,12 @@
+import fcntl
 import os
 import sys
 import subprocess
 import hashlib
 import shutil
 from pathlib import Path
+
+ONNX_DIR = Path(__file__).resolve().parents[1] / 'temp'
 
 REGULAR_MODELS = [
     {
@@ -181,28 +184,32 @@ def ensure_wget():
             sys.exit(1)
 
 
-def ensure_model_onnx(model, tmp_dir):
-    dest_path = os.path.join(tmp_dir, model['onnx'])
+def ensure_model_onnx(model):
+    dest_path = ONNX_DIR / model['onnx']
+    updated = dest_path.with_suffix('.onnx.updated')
     expected_sha1 = model.get('sha1')
 
-    if os.path.isfile(dest_path):
-        if expected_sha1:
-            curr_sha1 = calc_sha1(dest_path)
-            if curr_sha1 == expected_sha1:
-                return False
-        else:
-            return False
+    if dest_path.is_file() and (not expected_sha1 or calc_sha1(dest_path) == expected_sha1):
+        return updated.exists()
 
     ensure_wget()
     download_url = f"https://drive.usercontent.google.com/download?id={model['id']}&confirm=y"
+    download = dest_path.with_suffix('.onnx.part')
     try:
         subprocess.run(
-            ['wget', '--content-disposition', download_url, '-O', dest_path],
+            ['wget', '--content-disposition', download_url, '-O', download],
             check=True
         )
+        if expected_sha1 and calc_sha1(download) != expected_sha1:
+            sys.exit(f"Checksum mismatch for {model['onnx']}.")
+        # Existing installations without a revision can trust only the original cached ONNX.
+        updated.touch()
+        download.replace(dest_path)
     except Exception:
         print(f"Error downloading {model['key']} model.")
         sys.exit(1)
+    finally:
+        download.unlink(missing_ok=True)
 
     return True
 
@@ -226,57 +233,31 @@ def remove_obsolete_models(falprs_workdir):
             sys.exit(1)
 
 
-def prepare_and_check(triton_version, falprs_workdir, arcface_sha1, forced_models=None):
+def prepare_and_check(falprs_workdir, models, forced_models=()):
     gpu_info = get_gpu_info()
-    if not gpu_info:
-        return False, [], set(), {}, ""
-
-    tmp_dir = os.path.abspath(os.path.join(os.path.dirname(__file__), '..', 'temp'))
-    Path(tmp_dir).mkdir(parents=True, exist_ok=True)
-
-    arcface_info = get_arcface_info(arcface_sha1)
-    arcface_onnx_updated = ensure_model_onnx(arcface_info, tmp_dir)
-
-    regular_onnx_updated = {}
-    for model in REGULAR_MODELS:
-        regular_onnx_updated[model['key']] = ensure_model_onnx(model, tmp_dir)
-
     commands = []
-    models_to_regenerate = set()
-    forced_set = set(forced_models) if forced_models else None
+    revisions_to_install = {}
+    if not gpu_info:
+        return commands, revisions_to_install, gpu_info
 
-    # Check ArcFace plans
-    for i, gpu in gpu_info.items():
-        suffix = "" if len(gpu_info) == 1 else f"_{gpu[0]}"
-        plan_filename = arcface_info['output_pattern'].format(suffix=suffix)
-        plan_path = os.path.join(falprs_workdir, 'model_repository', 'arcface', '1', plan_filename)
-        plan_exists = os.path.isfile(plan_path)
-
-        force_this = forced_set is not None and 'arcface' in forced_set
-        if force_this or arcface_onnx_updated or not plan_exists:
-            models_to_regenerate.add('arcface')
-            shape_part = f" {arcface_info['shape_args']}" if arcface_info['shape_args'] else ""
-            cmd = f"CUDA_DEVICE_ORDER=PCI_BUS_ID /usr/src/tensorrt/bin/trtexec --device={i} --onnx=/source/{arcface_info['onnx']}{shape_part} --saveEngine=/destination/arcface/1/{plan_filename}"
-            commands.append(cmd)
-
-    # Check regular model plans
-    for model in REGULAR_MODELS:
-        onnx_updated = regular_onnx_updated[model['key']]
-        force_this = forced_set is not None and model['key'] in forced_set
+    for model in models:
+        cache_updated = ensure_model_onnx(model)
+        revision = model.get('sha1', model['id'])
         for i, gpu in gpu_info.items():
             suffix = "" if len(gpu_info) == 1 else f"_{gpu[0]}"
             plan_filename = model['output_pattern'].format(suffix=suffix)
             plan_path = os.path.join(falprs_workdir, 'model_repository', model['key'], '1', plan_filename)
             plan_exists = os.path.isfile(plan_path)
+            revision_file = Path(falprs_workdir, '.tensorrt-plans', model['key'], plan_filename)
+            onnx_updated = revision_file.read_text() != revision if revision_file.is_file() else cache_updated
 
-            if force_this or onnx_updated or not plan_exists:
-                models_to_regenerate.add(model['key'])
+            if model['key'] in forced_models or onnx_updated or not plan_exists:
+                revisions_to_install[revision_file] = revision
                 shape_part = f" {model['shape_args']}" if model['shape_args'] else ""
                 cmd = f"CUDA_DEVICE_ORDER=PCI_BUS_ID /usr/src/tensorrt/bin/trtexec --device={i} --onnx=/source/{model['onnx']}{shape_part} --saveEngine=/destination/{model['key']}/1/{plan_filename}"
                 commands.append(cmd)
 
-    needs_generation = len(commands) > 0
-    return needs_generation, commands, models_to_regenerate, gpu_info, tmp_dir
+    return commands, revisions_to_install, gpu_info
 
 
 def update_configs(falprs_workdir, gpu_info):
@@ -328,22 +309,14 @@ def update_configs(falprs_workdir, gpu_info):
             sys.exit(1)
 
 
-def plan():
-    triton_version = os.environ.get('TRITON_VERSION', '24.09')
-    falprs_workdir = os.environ.get('FALPRS_WORKDIR', '/opt/falprs')
-    arcface_sha1 = os.environ.get('ARCFACE_SHA1', '3642b396053aa5e9cd4518de66baf0d26c9e1467')
-
-    needs_generation, _, models_to_regenerate, gpu_info, _ = prepare_and_check(triton_version, falprs_workdir, arcface_sha1)
-    if not gpu_info:
-        sys.exit(0)
-
+def plan(falprs_workdir, models_to_regenerate):
     obsolete = obsolete_model_dirs(falprs_workdir)
-    if not needs_generation and not obsolete:
+    if not models_to_regenerate and not obsolete:
         print("All TensorRT plans are up to date.")
         print("Triton Inference Server does not need to be restarted.")
         sys.exit(0)
     else:
-        model_list = sorted(list(models_to_regenerate))
+        model_list = sorted(models_to_regenerate)
         if model_list:
             print("TensorRT plans need to be regenerated for:")
             for key in model_list:
@@ -354,92 +327,56 @@ def plan():
                 print(f"  {os.path.basename(path)}")
         model_str = ' '.join(model_list)
         print(f"MODELS_LIST: {model_str}")
-        try:
-            with open('/tmp/falprs_models_to_gen', 'w') as f:
-                f.write(model_str)
-        except Exception:
-            pass
         sys.exit(10)
 
 
-def generate():
+def generate(falprs_workdir, commands, revisions_to_install, gpu_info):
     triton_version = os.environ.get('TRITON_VERSION', '24.09')
-    falprs_workdir = os.environ.get('FALPRS_WORKDIR', '/opt/falprs')
-    arcface_sha1 = os.environ.get('ARCFACE_SHA1', '3642b396053aa5e9cd4518de66baf0d26c9e1467')
-
-    forced_models = sys.argv[2:] if len(sys.argv) > 2 else None
-
-    needs_generation, commands, _, gpu_info, tmp_dir = prepare_and_check(triton_version, falprs_workdir, arcface_sha1, forced_models=forced_models)
-    if not gpu_info:
-        print("No TensorRT plans generation required.")
-        return
-
     remove_obsolete_models(falprs_workdir)
-    if not needs_generation:
-        print("No TensorRT plans generation required.")
-        return
-
-    update_configs(falprs_workdir, gpu_info)
-
-    if commands:
-        cmd_script = "\n".join(commands)
-        try:
-            subprocess.run([
-                'docker', 'run', '--gpus', 'all', '--rm',
-                '-v', f"{tmp_dir}:/source",
-                '-v', f"{falprs_workdir}/model_repository:/destination",
-                '--entrypoint=bash',
-                f"nvcr.io/nvidia/tritonserver:{triton_version}-py3",
-                '-c', cmd_script
-            ], check=True)
-        except Exception:
-            print("Error creating TensorRT plans.")
-            sys.exit(1)
-
-
-def run_all():
-    triton_version = os.environ.get('TRITON_VERSION', '24.09')
-    falprs_workdir = os.environ.get('FALPRS_WORKDIR', '/opt/falprs')
-    arcface_sha1 = os.environ.get('ARCFACE_SHA1', '3642b396053aa5e9cd4518de66baf0d26c9e1467')
-
-    needs_generation, commands, _, gpu_info, tmp_dir = prepare_and_check(triton_version, falprs_workdir, arcface_sha1)
-    if not gpu_info:
-        return
-
-    remove_obsolete_models(falprs_workdir)
-    if not needs_generation:
+    if not commands:
         print("All TensorRT plans are up to date.")
         return
 
     update_configs(falprs_workdir, gpu_info)
+    for revision_file in revisions_to_install:
+        revision_file.parent.mkdir(parents=True, exist_ok=True)
+        revision_file.write_text('pending')
 
-    if commands:
-        cmd_script = "\n".join(commands)
-        try:
-            subprocess.run([
-                'docker', 'run', '--gpus', 'all', '--rm',
-                '-v', f"{tmp_dir}:/source",
-                '-v', f"{falprs_workdir}/model_repository:/destination",
-                '--entrypoint=bash',
-                f"nvcr.io/nvidia/tritonserver:{triton_version}-py3",
-                '-c', cmd_script
-            ], check=True)
-        except Exception:
-            print("Error creating TensorRT plans.")
-            sys.exit(1)
+    try:
+        subprocess.run([
+            'docker', 'run', '--gpus', 'all', '--rm',
+            '-v', f"{ONNX_DIR}:/source",
+            '-v', f"{falprs_workdir}/model_repository:/destination",
+            '--entrypoint=bash',
+            f"nvcr.io/nvidia/tritonserver:{triton_version}-py3",
+            '-ec', "\n".join(commands)
+        ], check=True)
+    except subprocess.CalledProcessError:
+        sys.exit("Error creating TensorRT plans.")
+
+    for revision_file, revision in revisions_to_install.items():
+        revision_file.write_text(revision)
 
 
 def main():
     mode = sys.argv[1] if len(sys.argv) > 1 else 'all'
-    if mode == 'plan':
-        plan()
-    elif mode == 'generate':
-        generate()
-    elif mode == 'all':
-        run_all()
-    else:
-        print(f"Unknown mode: {mode}. Use 'plan', 'generate', or 'all'.")
-        sys.exit(1)
+    if mode not in ('plan', 'generate', 'all'):
+        sys.exit(f"Unknown mode: {mode}. Use 'plan', 'generate', or 'all'.")
+    falprs_workdir = os.environ.get('FALPRS_WORKDIR', '/opt/falprs')
+    arcface_sha1 = os.environ.get('ARCFACE_SHA1', '3642b396053aa5e9cd4518de66baf0d26c9e1467')
+    models = [get_arcface_info(arcface_sha1), *REGULAR_MODELS]
+    forced_models = sys.argv[2:] if mode == 'generate' else ()
+
+    ONNX_DIR.mkdir(parents=True, exist_ok=True)
+    with (ONNX_DIR / '.tensorrt.lock').open('a') as lock:
+        fcntl.flock(lock, fcntl.LOCK_EX)
+        commands, revisions, gpu_info = prepare_and_check(falprs_workdir, models, forced_models)
+        if not gpu_info:
+            return
+        if mode == 'plan':
+            plan(falprs_workdir, {path.parent.name for path in revisions})
+        else:
+            generate(falprs_workdir, commands, revisions, gpu_info)
 
 
 if __name__ == '__main__':

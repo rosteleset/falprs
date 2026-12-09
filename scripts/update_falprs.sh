@@ -120,7 +120,6 @@ if [ "$PHASE" = build ]; then
     cd $BASEDIR/..
     PLAN_STATUS=0
     sudo "${TENSORRT_ENV[@]}" python3 ./scripts/tensorrt_plans.py plan || PLAN_STATUS=$?
-    rm -f /tmp/falprs_models_to_gen
     if [ $PLAN_STATUS -ne 0 ] && [ $PLAN_STATUS -ne 10 ]; then
         echo "Error during TensorRT planning."
         exit $PLAN_STATUS
@@ -159,15 +158,10 @@ if [ "$PHASE" = all ] || [ "$PHASE" = install ]; then
     sudo "${TENSORRT_ENV[@]}" python3 ./scripts/tensorrt_plans.py plan || PLAN_STATUS=$?
 
     NEEDS_GEN=false
-    MODELS_TO_GEN=""
     if [ $PLAN_STATUS -eq 0 ]; then
         NEEDS_GEN=false
     elif [ $PLAN_STATUS -eq 10 ]; then
         NEEDS_GEN=true
-        if [ -f "/tmp/falprs_models_to_gen" ]; then
-            MODELS_TO_GEN=$(cat /tmp/falprs_models_to_gen)
-            rm -f /tmp/falprs_models_to_gen
-        fi
     else
         echo "Error during TensorRT planning."
         exit $PLAN_STATUS
@@ -196,7 +190,7 @@ if [ "$PHASE" = all ] || [ "$PHASE" = install ]; then
 
         echo "Creating TensorRT neural network model plans..."
         GEN_ERROR=0
-        sudo "${TENSORRT_ENV[@]}" python3 ./scripts/tensorrt_plans.py generate $MODELS_TO_GEN || GEN_ERROR=$?
+        sudo "${TENSORRT_ENV[@]}" python3 ./scripts/tensorrt_plans.py generate || GEN_ERROR=$?
 
         if [ "$GEN_ERROR" -ne 0 ]; then
             echo "Error: TensorRT generation failed."
