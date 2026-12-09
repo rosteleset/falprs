@@ -178,7 +178,7 @@ async fn process_frame(lprs: &Lprs, vstream_key: &str, slot_wait: Duration) -> N
         log_to!(
             lprs.logger,
             Level::Debug,
-            "Start processPipeline: vstream_key = {vstream_key};  frame_url = {frame_url}"
+            "Start process_frame: vstream_key = {vstream_key};  frame_url = {frame_url}"
         );
     }
     stream_log!(stream, Level::Trace, "waited for a pipeline slot {:.3}ms", slot_wait.as_secs_f64() * 1000.0);
@@ -205,7 +205,7 @@ async fn process_frame(lprs: &Lprs, vstream_key: &str, slot_wait: Duration) -> N
     match recognize(lprs, stream, &entry.ext_id, entry.id_vstream, config, &image_data).await {
         Ok(()) => {
             if config.logs(Level::Debug) {
-                log_to!(lprs.logger, Level::Debug, "End processPipeline: vstream_key = {vstream_key};");
+                log_to!(lprs.logger, Level::Debug, "End process_frame: vstream_key = {vstream_key};");
             }
             Next::After(config.delay_between_frames)
         }
@@ -227,7 +227,7 @@ async fn recognize(lprs: &Lprs, stream: StreamLog<'_>, ext_id: &str, id_vstream:
     stream_log!(stream, Level::Trace, "after decoding the image");
     let triton = &lprs.triton;
 
-    stream_log!(stream, Level::Trace, "before doInferenceVdNet");
+    stream_log!(stream, Level::Trace, "before detect_vehicles");
     let mut vehicles = match pipeline::detect_vehicles(triton, &frame, config, stream).await {
         Ok(vehicles) => vehicles,
         Err(e) => {
@@ -236,7 +236,7 @@ async fn recognize(lprs: &Lprs, stream: StreamLog<'_>, ext_id: &str, id_vstream:
             Vec::new()
         }
     };
-    stream_log!(stream, Level::Trace, "after doInferenceVdNet");
+    stream_log!(stream, Level::Trace, "after detect_vehicles");
     let crops = pipeline::crop_vehicles(&frame, &vehicles)?;
     // VcNet and LPDNet read the same vehicles and crops and answer for different fields: their
     // inferences run at once, and a failure of either fails the frame as before
@@ -244,15 +244,15 @@ async fn recognize(lprs: &Lprs, stream: StreamLog<'_>, ext_id: &str, id_vstream:
         if !config.flag_process_special {
             return Ok(None);
         }
-        stream_log!(stream, Level::Trace, "before doInferenceVcNet");
+        stream_log!(stream, Level::Trace, "before classify_special");
         let special = pipeline::classify_special(triton, &crops, config, &vehicles, stream).await?;
-        stream_log!(stream, Level::Trace, "after doInferenceVcNet");
+        stream_log!(stream, Level::Trace, "after classify_special");
         Ok(Some(special))
     };
     let detect = async {
-        stream_log!(stream, Level::Trace, "before doInferenceLpdNet");
+        stream_log!(stream, Level::Trace, "before detect_plates");
         let plates = pipeline::detect_plates(triton, &frame, &crops, config, &vehicles, stream).await?;
-        stream_log!(stream, Level::Trace, "after doInferenceLpdNet");
+        stream_log!(stream, Level::Trace, "after detect_plates");
         anyhow::Ok(plates)
     };
     let (special, plates) = tokio::try_join!(classify, detect)?;
@@ -312,12 +312,12 @@ async fn recognize(lprs: &Lprs, stream: StreamLog<'_>, ext_id: &str, id_vstream:
             })
             .collect();
         if !plates.is_empty() {
-            stream_log!(stream, Level::Trace, "before doInferenceLpcNet");
+            stream_log!(stream, Level::Trace, "before classify_plates");
             pipeline::classify_plates(triton, &frame, config, &mut plates, stream).await?;
-            stream_log!(stream, Level::Trace, "after doInferenceLpcNet");
-            stream_log!(stream, Level::Trace, "before doInferenceLprNet");
+            stream_log!(stream, Level::Trace, "after classify_plates");
+            stream_log!(stream, Level::Trace, "before recognize_plates");
             let recognized = pipeline::recognize_plates(triton, &frame, config, &mut plates, stream).await?;
-            stream_log!(stream, Level::Trace, "after doInferenceLprNet");
+            stream_log!(stream, Level::Trace, "after recognize_plates");
             // As in the C++ service, a frame where no plate got an LPRNet result is dropped
             if !recognized {
                 return Ok(());
@@ -578,14 +578,14 @@ async fn save_failed(lprs: &Lprs, ext_id: &str, config: &VStreamConfig, image_da
 
 /// Forgets plate bans whose area ban has ended.
 pub fn ban_maintenance(lprs: &Lprs) {
-    log!(lprs.logger, Level::Debug, "call doBanMaintenance");
+    log!(lprs.logger, Level::Debug, "call ban_maintenance");
     let now = Instant::now();
     lock(&lprs.workflows.plate_bans).retain(|_, ban| ban.area_until >= now);
 }
 
 /// Deletes events and event screenshots older than the events TTL, and old failed screenshots.
 pub async fn events_log_maintenance(lprs: &Lprs) {
-    log!(lprs.logger, Level::Debug, "call doEventsLogMaintenance");
+    log!(lprs.logger, Level::Debug, "call events_log_maintenance");
     let settings = &lprs.settings;
     let before = SystemTime::now() - settings.events_log_ttl;
     let before_date: DateTime<Utc> = before.into();

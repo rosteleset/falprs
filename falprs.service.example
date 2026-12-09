@@ -7,7 +7,7 @@ After=syslog.target network-online.target postgresql.service
 Type=simple
 WorkingDirectory=/opt/falprs
 ExecStart=/opt/falprs/falprs -c config.toml
-# Full backtraces of panics of the Rust implementation, written to the error log
+# Write a full backtrace to the error log on panic
 Environment=RUST_BACKTRACE=1
 Restart=on-failure
 RestartSec=10

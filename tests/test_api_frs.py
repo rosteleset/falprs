@@ -1,9 +1,7 @@
-import os
 import pytest
 import requests
 import time
 from datetime import datetime, timedelta
-from pathlib import Path
 
 FALPRS_URL = "http://localhost:9071"
 API_URL = FALPRS_URL + "/frs/api/"
@@ -46,17 +44,6 @@ POSITION = "position"
 
 # The token of the second stream group, created by test_prepare.sh
 GROUP2_TOKEN = "8a5c1e3e-5f4b-4c4e-9a43-2d6f0c1b7e21"
-
-
-def falprs_impl():
-    """The implementation under test, as written by test_prepare.sh: rust or cpp."""
-    try:
-        return Path("/tmp/test_falprs/falprs.impl").read_text().strip()
-    except OSError:
-        return os.environ.get("FALPRS_IMPL", "rust")
-
-
-rust_only = pytest.mark.skipif(falprs_impl() != "rust", reason="Rust service only")
 
 order = 0
 face_id1 = 0
@@ -653,7 +640,6 @@ def test_start_stop_motion():
     assert response.status_code == 204
 
 # start / stop motion by GET: motionDetection also answers GET, other methods do not
-@rust_only
 @pytest.mark.order(++order)
 def test_start_stop_motion_get():
     url = API_URL + "motionDetection"
@@ -668,7 +654,6 @@ def test_start_stop_motion_get():
 
 # start / stop motion with duration: a duration string or a number of seconds, anything else is rejected.
 # The stream is not registered, so nothing is processed and the face logs of the other tests stay as they are
-@rust_only
 @pytest.mark.order(++order)
 def test_start_stop_motion_duration():
     url = API_URL + "motionDetection"
@@ -993,8 +978,6 @@ def test_sg_list_faces():
     assert len(data[DATA][0][FACE_IMAGE]) > 0
 
 # deleteSpecialGroup of another stream group's special group: nothing changes
-# (the C++ service marks the special group's faces deleted)
-@rust_only
 @pytest.mark.order(++order)
 def test_delete_foreign_special_group():
     url = API_URL + "deleteSpecialGroup"
@@ -1371,7 +1354,6 @@ def stored_config(method):
 
 # Configs are validated: an invalid value -> 400 naming the key, unknown keys dropped, null removes a key,
 # accepted values stored normalized
-@rust_only
 @pytest.mark.order(++order)
 def test_strict_stream_config():
     url = API_URL + "addStream"
@@ -1399,7 +1381,6 @@ def test_strict_stream_config():
     assert response.status_code == 204
 
 
-@rust_only
 @pytest.mark.order(++order)
 def test_strict_default_and_common_configs():
     url = API_URL + "setStreamDefaultConfig"

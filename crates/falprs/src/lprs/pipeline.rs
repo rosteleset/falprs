@@ -200,10 +200,10 @@ pub async fn detect_vehicles(triton: &Triton, image: &RgbImage, config: &VStream
             plates: Vec::new(),
         });
     }
-    stream_log!(log, Level::Trace, "before nms_vehicles count: {}", vehicles.len());
+    stream_log!(log, Level::Trace, "vehicles before suppress: {}", vehicles.len());
     sort_by_confidence(&mut vehicles, |v| v.confidence);
     suppress(&mut vehicles, |a, b| iou(&a.bbox, &b.bbox) > config.vehicle_iou_threshold);
-    stream_log!(log, Level::Trace, "after nms_vehicles count: {}", vehicles.len());
+    stream_log!(log, Level::Trace, "vehicles after suppress: {}", vehicles.len());
     Ok(vehicles)
 }
 
@@ -348,12 +348,12 @@ pub async fn detect_plates(
                 }
             })
             .collect();
-        stream_log!(log, Level::Trace, "before nms_plates count (vindex = {vindex}): {}", plates.len());
+        stream_log!(log, Level::Trace, "plates before suppress (vindex = {vindex}): {}", plates.len());
         sort_by_confidence(&mut plates, |p| p.confidence);
         suppress(&mut plates, |a, b| {
             a.plate_class_common == b.plate_class_common && has_intersection(&a.bbox, &b.bbox)
         });
-        stream_log!(log, Level::Trace, "after nms_plates count (vindex = {vindex}): {}", plates.len());
+        stream_log!(log, Level::Trace, "plates after suppress (vindex = {vindex}): {}", plates.len());
 
         if !work_area.is_empty() || config.min_plate_height > 0.0 {
             plates.retain(|plate| {
@@ -748,16 +748,23 @@ pub async fn recognize_plates(triton: &Triton, image: &RgbImage, config: &VStrea
                 plate_class: plate.plate_class_common,
             })
             .collect();
-        stream_log!(log, Level::Trace, "before nms_chars count (pindex = {pindex}): {}", chars.len());
+        stream_log!(log, Level::Trace, "chars before suppress (pindex = {pindex}): {}", chars.len());
         sort_by_confidence(&mut chars, |c| c.confidence);
         suppress(&mut chars, |a, b| {
             a.char_class == b.char_class && iou(&a.bbox, &b.bbox) > config.char_iou_threshold
         });
-        stream_log!(log, Level::Trace, "after nms_chars count (pindex = {pindex}): {}", chars.len());
+        stream_log!(log, Level::Trace, "chars after suppress (pindex = {pindex}): {}", chars.len());
         sort_chars(&mut chars);
 
         let mut numbers = Vec::new();
         for candidate in assemble_numbers(&chars, plate.plate_class_common, config.char_iou_threshold) {
+            stream_log!(
+                log,
+                Level::Trace,
+                "validate plate number: {} (predicted class: {})",
+                candidate.number,
+                candidate.plate_class
+            );
             let readings = validate_plate_number(&candidate);
             if readings.is_empty() {
                 stream_log!(log, Level::Trace, "invalid plate number: {}", candidate.number);

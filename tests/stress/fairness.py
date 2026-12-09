@@ -3,7 +3,8 @@
 Usage: python3 fairness.py <frs-log.txt>...
 
 Analyses the FRS logs of a `stress.py ... --trace` run (the runner prints the command at its end; the logs are
-in /tmp/test_falprs/logs/<point>/frs-log.txt). Odd stream numbers have a face in the frame, even ones don't,
+in /tmp/test_falprs/logs/<point>/frs-log.txt). Older logs label run_pipeline as processPipeline.
+Odd stream numbers have a face in the frame, even ones don't,
 as the camera emulator serves them at the default --face-ratio 0.5.
 """
 import re
@@ -32,9 +33,9 @@ def main(path):
             t, n, text = ts(m[1]), int(m[2]), m[3] or ""
             if text.startswith("waited for a pipeline slot"):
                 waits[n].append((t, float(text.split()[-1][:-2])))
-            elif "End processPipeline" in line:
+            elif "\ttext=End run_pipeline:" in line or "\ttext=End processPipeline:" in line:
                 ends[n].append(t)
-            elif "Start processPipeline" in line:
+            elif "\ttext=Start run_pipeline:" in line or "\ttext=Start processPipeline:" in line:
                 starts[n].append(t)
                 first = t if first is None else min(first, t)
                 last = t if last is None else max(last, t)

@@ -1,7 +1,4 @@
-# yaml
-# Template of the stress tests' service config for the C++ reference (FALPRS_IMPL=cpp): tests/stress/stress.py
-# renders it into /tmp/test_falprs/. stress_config.toml is the same template for the Rust service; keep
-# the two in step. Unlike tests/test_config.yaml: info logs everywhere, short retention, frequent cleanup.
+# Legacy service configuration used to test the YAML to TOML migration.
 components_manager:
     coro_pool:
         initial_size: 500             # Preallocate 500 coroutines at startup.
@@ -40,17 +37,17 @@ components_manager:
                 default:
                     file_path: '/tmp/test_falprs/logs/log.txt'
                     format: tskv
-                    level: info
+                    level: error
                     overflow_behavior: discard  # Drop logs if the system is too busy to write them down.
                 lprs:
                     file_path: '/tmp/test_falprs/logs/lprs-log.txt'
                     format: tskv
-                    level: info
+                    level: debug
                     overflow_behavior: discard  # Drop logs if the system is too busy to write them down.
                 frs:
                     file_path: '/tmp/test_falprs/logs/frs-log.txt'
                     format: tskv
-                    level: info
+                    level: debug
                     overflow_behavior: discard  # Drop logs if the system is too busy to write them down.
 
         dynamic-config:                      # Dynamic config storage options
@@ -105,7 +102,7 @@ components_manager:
             url_trailing_slash: strict-match
 
         fs-cache-main:
-            dir: /tmp/test_falprs/stress-www/                   # Kept empty: serving the screenshots is not under test
+            dir: /tmp/test_falprs/static/                       # Path to the directory with files
             update-period: 10s                                  # update cache each N seconds
             fs-task-processor: fs-task-processor                # Run it on blocking task processor
 
@@ -156,12 +153,12 @@ components_manager:
             config:
                 allow-group-id-without-auth: 1                            # Allow use of a group with a specified identifier without authorization
                 ban-maintenance-interval: 5s                              # Interval for ban maintenance (0 - disabled)
-                events-log-maintenance-interval: 1m                       # Interval for events log maintenance (default - 2 hours; 0 - disabled)
-                events-log-ttl: 10m                                       # Time to live for events log (default - 4 hours)
+                events-log-maintenance-interval: 2h                       # Interval for events log maintenance (default - 2 hours; 0 - disabled)
+                events-log-ttl: 3h                                        # Time to live for events log (default - 4 hours)
                 screenshots-path: '/tmp/test_falprs/static/lprs/'         # Local path for saving events' screenshots
                 screenshots-url-prefix: 'http://localhost:9071/lprs/'     # Web URL prefix for events' screenshots
                 failed-path: '/tmp/test_falprs/static/lprs/failed/'       # Local path for saving unrecognized license plates screenshots
-                failed-ttl: 10m                                           # Time to live for the unrecognized license plates screenshots (default - 60 days)
+                failed-ttl: 2d                                            # Time to live for the unrecognized license plates screenshots (default - 60 days)
 
 # FRS
         frs-api-http:
@@ -224,14 +221,14 @@ components_manager:
                 screenshots-path: '/tmp/test_falprs/static/frs/screenshots/'      # Local path for saving faces screenshots
                 screenshots-url-prefix: 'http://localhost:9071/frs/screenshots/'  # Web URL prefix for faces screenshots
                 events-path: '/tmp/test_falprs/static/frs/events/'                # Local path for saving events' screenshots
-                clear-old-log-faces: 1m                                           # Period for launching cleaning of outdated logs from the log_faces table
-                log-faces-ttl: 10m                                                # TTL of logs from the log_faces table
+                clear-old-log-faces: 1d                                           # Period for launching cleaning of outdated logs from the log_faces table
+                log-faces-ttl: 4h                                                 # TTL of logs from the log_faces table
                 flag-deleted-maintenance-interval: 10s                            # Maintenance period for records marked for deletion
                 flag-deleted-ttl: 5m                                              # TTL of records marked for deletion
                 copy-events-maintenance-interval: 30s                             # Event data copy maintenance period
-                clear-old-events: 1m                                              # Period for launching cleaning of outdated events
-                events-ttl: 10m                                                   # TTL of the copied events
+                clear-old-events: 1d                                              # Period for launching cleaning of outdated events
+                events-ttl: 2h                                                    # TTL of the copied events
                 barcodes-path: '/tmp/test_falprs/static/frs/barcodes/'            # Local path for saving barcode screenshots
                 barcodes-url-prefix: 'http://localhost:9071/frs/barcodes/'        # Web URL prefix for barcode screenshots. Replace localhost with IP address if you need access to barcode screenshots from outside
-                clear-old-log-barcodes: 1m                                        # Period for launching cleaning of outdated logs from the log_barcodes table
-                log-barcodes-ttl: 10m                                             # TTL of logs from the log_barcodes table
+                clear-old-log-barcodes: 1h                                        # Period for launching cleaning of outdated logs from the log_barcodes table
+                log-barcodes-ttl: 4h                                              # TTL of logs from the log_barcodes table

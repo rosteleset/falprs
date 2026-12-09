@@ -297,7 +297,11 @@ async fn get_stream_default_config(lprs: &Lprs, id_group: i32) -> ApiResult {
 }
 
 fn supported_plate_number_formats() -> Value {
-    json!([{"countryCode": "ru", "regex": "^[ABCEHKMOPTXY][0-9]{3}[ABCEHKMOPTXY]{2}[0-9]{2,3}$"}])
+    json!([
+        {"countryCode": "ru", "regex": "^[ABCEHKMOPTXY][0-9]{3}[ABCEHKMOPTXY]{2}[0-9]{2,3}$"},
+        {"countryCode": "by", "regex": "^([0-9]{4}[ABCEHIKMOPTX]{2}[0-9]|[ABCEHIKMOPTX]{2}[0-9]{5})$"},
+        {"countryCode": "am", "regex": "^([0-9]{2}[A-Z]{2}[0-9]{3}|[0-9]{3}[A-Z]{2}[0-9]{2})$"}
+    ])
 }
 
 /// An integer given as a JSON number or a numeric string.
@@ -352,7 +356,7 @@ async fn detect_vehicle_footprints(lprs: &Lprs, id_group: i32, body: &Value) -> 
         log_to!(
             lprs.logger,
             Level::Debug,
-            "Start detectVehicleFootprints: vstream_key = {key};  frame_url = {frame_url}"
+            "Start detect_vehicle_footprints: vstream_key = {key};  frame_url = {frame_url}"
         );
     }
     stream_log!(stream, Level::Trace, "before image acquisition");
@@ -387,7 +391,7 @@ async fn detect_vehicle_footprints(lprs: &Lprs, id_group: i32, body: &Value) -> 
     })?;
     stream_log!(stream, Level::Trace, "after inference UODNet");
     if config.logs(Level::Debug) {
-        log_to!(lprs.logger, Level::Debug, "End detectVehicleFootprints: vstream_key = {key};");
+        log_to!(lprs.logger, Level::Debug, "End detect_vehicle_footprints: vstream_key = {key};");
     }
 
     // Frame pixels to two decimals: finer than the model's precision, without float noise

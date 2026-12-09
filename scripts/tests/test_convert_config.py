@@ -14,7 +14,6 @@ from pathlib import Path
 import pytest
 
 SCRIPTS_DIR = Path(__file__).resolve().parent.parent
-REPO_DIR = SCRIPTS_DIR.parent
 FIXTURES = Path(__file__).resolve().parent / "fixtures"
 CONVERTER = SCRIPTS_DIR / "convert_config.py"
 
@@ -49,7 +48,7 @@ def convert(text):
     "source, golden, name",
     [
         (FIXTURES / "config.yaml.example", FIXTURES / "config.converted.toml", "config.yaml"),
-        (REPO_DIR / "tests/test_config.yaml", FIXTURES / "test_config.converted.toml", "test_config.yaml"),
+        (FIXTURES / "test_config.yaml", FIXTURES / "test_config.converted.toml", "test_config.yaml"),
     ],
 )
 def test_old_configs_convert_to_the_golden_files(source, golden, name):

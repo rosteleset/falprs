@@ -47,7 +47,7 @@ The system is designed for license plate recognition and detection of special ve
 <a id="lprs_used_dnn"></a>
 ### Neural Network Models Used
 The service works with five neural networks: VDNet, VCNet, LPDNet, LPCNet, and LPRNet. VDNet is designed to search for vehicles in the captured image from the video camera. VCNet determines whether each found vehicle is a special vehicle. LPDNet is designed to search for license plates. LPCNet classifies the found plates. LPRNet is designed for plate recognition from the data obtained by LPDNet. The VDNet, LPDNet, and LPRNet models are trained using [Ultralytics](https://github.com/ultralytics/ultralytics). VCNet uses a fine-tuned [ViT](https://huggingface.co/WinKawaks/vit-small-patch16-224). LPCNet uses FastViT-SA12 with a 256×256 input to distinguish single-line and two-line Russian and Armenian plates and single-line Belarusian plates.
-The experimental vehicle footprint detection (the `detectVehicleFootprints` method of the Rust version) uses the **uodnet** model: [UrbanOmniDetect-2](https://github.com/mkturkcan/urbanomnidetect) L, a YOLO26 detector that also regresses the 3D cuboid of each vehicle. The model is distributed under the [AGPL-3.0](https://www.gnu.org/licenses/agpl-3.0) license.
+The experimental vehicle footprint detection (the `detectVehicleFootprints` method) uses the **uodnet** model: [UrbanOmniDetect-2](https://github.com/mkturkcan/urbanomnidetect) L, a YOLO26 detector that also regresses the 3D cuboid of each vehicle. The model is distributed under the [AGPL-3.0](https://www.gnu.org/licenses/agpl-3.0) license.
 [NVIDIA Triton Inference Server](https://developer.nvidia.com/triton-inference-server) is used for neural network inference.
 
 <a id="lprs_scheme"></a>
@@ -221,7 +221,7 @@ For example, the GPU GTX 1080 Ti has the Pascal architecture, so *TRITON_VERSION
 
 The project working directory is set by the **FALPRS_WORKDIR** variable (default value is */opt/falprs*).
 
-The scripts build and install the Rust implementation of FALPRS. They install the Rust toolchain with *rustup* into the home directory of the user who runs them with *sudo*, if it is not installed yet. If the working directory holds the C++ implementation, *scripts/update_falprs.sh* replaces it with the Rust one even if the version is the same. For the C++ implementation, check out the `main` branch.
+The scripts build and install FALPRS. They install the Rust toolchain with *rustup* into the home directory of the user who runs them with *sudo*, if it is not installed yet.
 **Important:** if you are migrating from an deprecated FRS project, you need to use the *sha1sum* utility to specify the hash sum of the ONNX file you used to create the TensorRT plan for the old *arcface* model. This value is specified in the **ARCFACE_SHA1** variable. For example, calculating the hash sum for the old *glint_r50.onnx* file:
 ```bash
 sha1sum glint_r50.onnx
@@ -330,7 +330,7 @@ sudo ~/falprs/scripts/update_falprs.sh --build
 sudo ~/falprs/scripts/update_falprs.sh --install
 sudo ~/falprs/scripts/update_falprs.sh --finish
 ```
-Updating the DB is the step after which servers with the previous version may no longer work correctly with it (e.g. the C++ implementation does not work with the Triton gRPC port), so run `--finish` when the servers with the previous version no longer receive requests, or when the update does not change the DB in a way they cannot handle.
+Updating the DB is the step after which servers with the previous version may no longer work correctly with it, so run `--finish` when the servers with the previous version no longer receive requests, or when the update does not change the DB in a way they cannot handle.
 
 The stored configs can also be checked by hand. Without *--fix* the command only lists what would change and exits with code 1 if something needs cleaning:
 ```bash
@@ -481,7 +481,7 @@ Create directories and test databases:
 cd ~/falprs/tests
 ./test_prepare.sh
 ```
-The tests run the implementation set by the **FALPRS_IMPL** variable (*rust* by default, or *cpp*), taken from the environment or from the *.env* file like in the build scripts; the **FALPRS_BIN** variable sets the path to the service binary explicitly. The C++ sources are not in this branch, so *cpp* needs **FALPRS_BIN** set to the C++ binary built from the `main` branch. The Rust service is started with the *tests/test_config.toml* configuration, the C++ one with *tests/test_config.yaml*, which holds the same settings in the userver format.
+The tests start `target/release/falprs` with `tests/test_config.toml`. Set `FALPRS_BIN` to test a different build.
 
 <a id="lprs_tests"></a>
 ### LPRS
@@ -509,7 +509,7 @@ After finishing the tests, delete the directories and test databases:
 
 <a id="rust_unit_tests"></a>
 ### Rust Unit Tests
-The Rust implementation also has unit tests. They need neither the test databases nor Triton Inference Server:
+The unit tests need neither the test databases nor Triton Inference Server:
 ```bash
 cd ~/falprs
 cargo test
@@ -522,9 +522,9 @@ python3 -m pytest ~/falprs/scripts/tests
 
 <a id="stress_tests"></a>
 ### Stress Tests
-The *tests/stress* directory holds the stress tests of FRS and LPRS: a throughput and load comparison over *pipelines-per-cpu* values (**sweep**) and a long run of both subsystems that fails on memory, file descriptor or thread leaks, screenshot directories that keep growing and errors in the logs (**soak**). The runner prepares the test databases and starts the service itself, so do not run it together with the tests above. It runs the implementation set by the **FALPRS_IMPL** and **FALPRS_BIN** variables, like the other tests. Install dependencies:
+The *tests/stress* directory holds the stress tests of FRS and LPRS: a throughput and load comparison over *pipelines-per-cpu* values (**sweep**) and a long run of both subsystems that fails on memory, file descriptor or thread leaks, screenshot directories that keep growing and errors in the logs (**soak**). The runner prepares the test databases and starts the service itself, so do not run it together with the tests above. It also accepts `FALPRS_BIN`. Install dependencies:
 ```bash
-sudo apt-get install -y python3-aiohttp python3-yaml
+sudo apt-get install -y python3-aiohttp
 ```
 Examples:
 ```bash

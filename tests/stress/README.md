@@ -20,10 +20,9 @@ samples the service, the system, the GPU and the emulator, prints a live line an
   the GPU and Triton columns are then left empty. Started with `--ipc=host` on the local host (as
   `scripts/triton_service.sh` does), it gets the detector inputs through system shared memory, as in
   production; otherwise the service falls back to gRPC. The summary says which one the run used.
-- The service binary: `target/release/falprs` (`FALPRS_IMPL=rust`, the default). `FALPRS_BIN` points to
-  another binary; `FALPRS_IMPL=cpp` needs it, set to the C++ binary built from the `main` branch.
+- The runner uses `target/release/falprs` by default. Set `FALPRS_BIN` to test a different build.
 - Python packages: `pip install -r tests/requirements.txt`, or with apt:
-  `sudo apt-get install python3-aiohttp python3-yaml`.
+  `sudo apt-get install python3-aiohttp`.
 - Nothing else may listen on port 9071. The runner also uses 9080 for the emulator (`--emulator-port`). It
   writes to `/tmp/test_falprs/`: the rendered config, the logs in `logs/<point>/`, and the screenshots in
   `static/frs` and `static/lprs`, which it empties at every service start.
@@ -48,9 +47,6 @@ python3 tests/stress/stress.py soak --pg-async-commit
 
 # Smoke run of the whole runner, about 3 minutes
 python3 tests/stress/stress.py soak --duration 2m --streams 10
-
-# The C++ service, for comparison (it has no pipelines-per-cpu setting: one point per subsystem in sweep)
-FALPRS_IMPL=cpp python3 tests/stress/stress.py sweep
 
 # Fairness of the FRS slot queue: trace logs on every stream, then the analyser on the FRS log
 python3 tests/stress/stress.py soak --duration 5m --streams 100 --lprs-streams 0 --churn-interval 0 --trace
@@ -92,7 +88,7 @@ Common to `sweep` and `soak`:
 | `--trace` | off | `logs-level: trace` on every stream, for `fairness.py` |
 | `--sample-interval` | `5s` | Metrics sampling interval |
 | `--min-free` | `5` GB | Disk guard: stop the run below this free space on the screenshots partition |
-| `--no-shared-memory` | off | `inference.shared-memory = false`: every input goes to Triton over gRPC. For comparisons with the default, where the detector inputs go through Triton system shared memory when Triton runs locally with `--ipc=host`; run both against the same binary. Not for the C++ service |
+| `--no-shared-memory` | off | `inference.shared-memory = false`: every input goes to Triton over gRPC. For comparisons with the default, where the detector inputs go through Triton system shared memory when Triton runs locally with `--ipc=host`; run both against the same binary |
 | `--pg-async-commit` | off | `synchronous_commit = off` on `test_frs` and `test_lprs`: commits do not wait for the WAL flush. Use it when the disk of PostgreSQL bounds the run: the pool waits on `WALWrite`/`WalSync` in `pg_stat_activity`, and the service logs `no free connection to PostgreSQL host ...` |
 | `--log-faces-ttl`, `--log-faces-cleanup-interval`, `--events-ttl`, `--events-cleanup-interval`, `--log-barcodes-ttl`, `--log-barcodes-cleanup-interval` | `10m` / `1m` | FRS retention and cleanup intervals |
 | `--events-log-ttl`, `--events-log-cleanup-interval`, `--failed-ttl` | `10m` / `1m` / `10m` | LPRS retention and cleanup interval |
@@ -103,7 +99,7 @@ Common to `sweep` and `soak`:
 |---|---|---|
 | `--subsystems` | `frs,lprs` | Subsystems swept, one after another |
 | `--streams` | `400` | Streams per subsystem; meant to overload the service |
-| `--pipelines-per-cpu-values` | `4,8,16,32,64` | Points; an error under `FALPRS_IMPL=cpp` |
+| `--pipelines-per-cpu-values` | `4,8,16,32,64` | Values tested for each subsystem |
 | `--warmup` | `1m` | Warm-up after the last stream is started |
 | `--measure` | `2m` | Measurement window; the default covers two runs of the template's 1 min cleanups |
 
@@ -113,7 +109,7 @@ Common to `sweep` and `soak`:
 |---|---|---|
 | `--duration` | `4h` | Run time after the last stream is started |
 | `--streams`, `--frs-streams`, `--lprs-streams` | `200` | Streams per subsystem |
-| `--pipelines-per-cpu` | `16` | Both subsystems; an error under `FALPRS_IMPL=cpp` |
+| `--pipelines-per-cpu` | `16` | Pipelines per CPU for each subsystem |
 | `--warmup` | `15m` | Excluded from the trends; at most half of `--duration` |
 | `--churn-interval` | `5m` | Interval between churn rounds; `0` disables churn |
 | `--churn-share` | `10%` | Streams of each subsystem removed and re-added per round |
@@ -125,10 +121,9 @@ Common to `sweep` and `soak`:
 
 ## What the runner does
 
-- It recreates the databases, renders the template into `/tmp/test_falprs/` and starts the binary: `stress_config.toml`
-  for the Rust service, `stress_config.yaml` for the C++ reference (`FALPRS_IMPL=cpp`, which reads the userver-shaped
-  config); the two templates hold the same settings. It waits for `/ping`, and stops the service with SIGTERM at the
-  end. `sweep` repeats this for every point. Compared with `tests/test_config.toml`, the template logs at `info` and
+- It recreates the databases, writes `/tmp/test_falprs/stress_config.toml` and starts the service with that config.
+  It waits for `/ping` and stops the service with SIGTERM at the end. `sweep` repeats this for every point.
+  Compared with `tests/test_config.toml`, the template logs at `info` and
   has short TTLs and frequent cleanup, so the service's own cleanup keeps the screenshot directories bounded.
 - `--pipelines-per-cpu N` goes into both the `[frs]` and the `[lprs]` settings. The two subsystems keep separate
   slot pools, so when both run, up to `2 × N × CPUs` pipelines run at once.
@@ -171,17 +166,17 @@ results in `tests/stress/results/` are kept.
   callbacks/s per subsystem; FRS `log_faces` rows/s; emulator CPU; cumulative frames and ERROR lines; `/ping`.
   `point` and `phase` (`setup`, `warmup`, `measure` or `run`) tell the rows apart. `elapsed_s` restarts at every
   sweep point.
-- `summary.md`: the sweep table or the soak verdict, with the implementation, the CPU count the service sees
+- `summary.md`: the sweep table or the soak verdict, with the binary path, the CPU count the service sees
   (the cgroup quota counted), the PostgreSQL commit mode, the allocator environment, the emulator's settings and
   how the inputs went to Triton: `Triton shared memory: on for <server>`, `off (--no-shared-memory)`, or
   `unavailable` with the service's warning, e.g. for a Triton container without `--ipc=host`.
-- `config-<point>.yaml`: the rendered config of every service start. `arguments.json`: the command and all
+- `config-<point>.toml`: the rendered config of every service start. `arguments.json`: the command and all
   arguments, and the allocator environment: the `_RJEM_MALLOC_CONF`, `LD_PRELOAD`, `GLIBC_TUNABLES`, `MALLOC_*`
-  and `MIMALLOC_*` variables the service inherits from the runner. The Rust service has jemalloc built in, with
+  and `MIMALLOC_*` variables the service inherits from the runner. The service has jemalloc built in, with
   the options of `JEMALLOC_SYS_WITH_MALLOC_CONF` in `.cargo/config.toml`; `_RJEM_MALLOC_CONF` overrides them,
   e.g. `_RJEM_MALLOC_CONF=thp:default python3 tests/stress/stress.py soak` runs it with the jemalloc defaults.
   Its symbols are prefixed, so `LD_PRELOAD` of another malloc, `MALLOC_ARENA_MAX` and `GLIBC_TUNABLES` affect
-  only the C code and glibc itself; they apply in full to the C++ reference. If a preloaded library is missing,
+  only the C code and glibc itself. If a preloaded library is missing,
   the loader only prints a warning to `stdout.txt`. `emulator.log`: the output of the emulator the runner
   started.
 - `logs-tail/`: on failure, the tails of the service logs.
@@ -202,7 +197,7 @@ service, so rerun it with more `--streams`. For example, 400 streams at 250 ms a
 |---|---|
 | 0 | Passed (sweep: all points completed) |
 | 1 | Failed: any criterion below |
-| 2 | Environment error: no database, no binary, `pipelines-per-cpu` given under `FALPRS_IMPL=cpp`, the emulator did not start or stopped answering, the service did not come up, port 9071 busy |
+| 2 | Environment error: no database, no binary, the emulator did not start or stopped answering, the service did not come up, port 9071 busy |
 
 Both modes fail when:
 

@@ -93,10 +93,7 @@ fi
 mkdir -p "$FALPRS_WORKDIR"
 mkdir -p "$FALPRS_WORKDIR/static"
 
-if cp "$FALPRS_BINARY" "$FALPRS_WORKDIR/falprs"; then
-    # The update script rebuilds a working directory that holds another implementation
-    echo rust > "$FALPRS_WORKDIR/falprs.impl"
-else
+if ! cp "$FALPRS_BINARY" "$FALPRS_WORKDIR/falprs"; then
     echo "Warning: failed to copy falprs, continuing..."
 fi
 

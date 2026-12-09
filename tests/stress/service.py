@@ -13,8 +13,6 @@ import urllib.error
 import urllib.request
 from pathlib import Path
 
-import yaml
-
 from common import EnvironmentFailure
 
 STRESS_DIR = Path(__file__).resolve().parent
@@ -23,10 +21,6 @@ REPO_DIR = TESTS_DIR.parent
 
 sys.path.insert(0, str(REPO_DIR / "scripts"))
 from convert_config import toml_dumps  # noqa: E402
-
-# The Rust service reads a TOML config, the C++ reference a userver-shaped YAML one; the two
-# templates hold the same settings
-TEMPLATES = {"rust": STRESS_DIR / "stress_config.toml", "cpp": STRESS_DIR / "stress_config.yaml"}
 
 WORK_DIR = Path("/tmp/test_falprs")
 LOGS_DIR = WORK_DIR / "logs"
@@ -38,35 +32,24 @@ SCREENSHOT_DIRS = {
 }
 
 SUBSYSTEMS = ("frs", "lprs")
-# Argument name -> (subsystem, key in the TOML config, key in the YAML workflow config): the TTLs and
-# intervals the runner can override
+# Argument name -> (subsystem, config key) for retention overrides.
 RETENTION_KEYS = {
-    "log_faces_ttl": ("frs", "log-faces-ttl", "log-faces-ttl"),
-    "log_faces_cleanup_interval": ("frs", "log-faces-cleanup-interval", "clear-old-log-faces"),
-    "events_ttl": ("frs", "events-ttl", "events-ttl"),
-    "events_cleanup_interval": ("frs", "events-cleanup-interval", "clear-old-events"),
-    "log_barcodes_ttl": ("frs", "log-barcodes-ttl", "log-barcodes-ttl"),
-    "log_barcodes_cleanup_interval": ("frs", "log-barcodes-cleanup-interval", "clear-old-log-barcodes"),
-    "events_log_ttl": ("lprs", "events-log-ttl", "events-log-ttl"),
-    "events_log_cleanup_interval": ("lprs", "events-log-cleanup-interval", "events-log-maintenance-interval"),
-    "failed_ttl": ("lprs", "failed-ttl", "failed-ttl"),
+    "log_faces_ttl": ("frs", "log-faces-ttl"),
+    "log_faces_cleanup_interval": ("frs", "log-faces-cleanup-interval"),
+    "events_ttl": ("frs", "events-ttl"),
+    "events_cleanup_interval": ("frs", "events-cleanup-interval"),
+    "log_barcodes_ttl": ("frs", "log-barcodes-ttl"),
+    "log_barcodes_cleanup_interval": ("frs", "log-barcodes-cleanup-interval"),
+    "events_log_ttl": ("lprs", "events-log-ttl"),
+    "events_log_cleanup_interval": ("lprs", "events-log-cleanup-interval"),
+    "failed_ttl": ("lprs", "failed-ttl"),
 }
-IMPLEMENTATIONS = ("rust", "cpp")
 # Durations as the service parses them: an integer with an optional unit
 SERVICE_DURATION = re.compile(r"\d+(ms|s|m|h|d)?")
 
 
-def implementation(environ=os.environ):
-    """(implementation, binary path) from FALPRS_IMPL and FALPRS_BIN, as tests/test_prepare.sh reads them."""
-    impl = environ.get("FALPRS_IMPL") or "rust"
-    if impl not in IMPLEMENTATIONS:
-        raise EnvironmentFailure(f"FALPRS_IMPL must be rust or cpp, not '{impl}'")
-    explicit_bin = environ.get("FALPRS_BIN")
-    if impl == "cpp" and not explicit_bin:
-        # The C++ sources are not in this branch
-        raise EnvironmentFailure("FALPRS_IMPL=cpp needs FALPRS_BIN, the C++ binary built from the main branch")
-    binary = Path(os.path.realpath(explicit_bin or REPO_DIR / "target/release/falprs"))
-    return impl, binary
+def binary_path(environ=os.environ):
+    return Path(environ.get("FALPRS_BIN") or REPO_DIR / "target/release/falprs").resolve()
 
 
 def check_binary(binary):
@@ -90,87 +73,43 @@ def allocator_env(environ=os.environ):
     return {k: environ[k] for k in sorted(environ) if k.startswith(ALLOCATOR_PREFIXES) or k in ALLOCATOR_NAMES}
 
 
-def load_template(impl="rust"):
-    path = TEMPLATES[impl]
-    with open(path, "rb") as f:
-        return tomllib.load(f) if path.suffix == ".toml" else yaml.safe_load(f)
-
-
-def is_yaml(config):
-    """Whether a config is the C++ reference's userver-shaped one."""
-    return "components_manager" in config
-
-
-def config_suffix(config):
-    return ".yaml" if is_yaml(config) else ".toml"
-
-
-def components(config):
-    return config["components_manager"]["components"]
-
-
-def workflow_config(config, subsystem):
-    """The table of a subsystem's settings: `[frs]`/`[lprs]`, or the YAML workflow's config."""
-    if is_yaml(config):
-        return components(config)[f"{subsystem}-workflow"]["config"]
-    return config[subsystem]
-
-
-def retention_key(config, arg):
-    subsystem, toml_key, yaml_key = RETENTION_KEYS[arg]
-    return subsystem, yaml_key if is_yaml(config) else toml_key
-
-
-def loggers(config):
-    """Logger name -> (its table, the key of its file)."""
-    if is_yaml(config):
-        return {name: (logger, "file_path") for name, logger in components(config)["logging"]["loggers"].items()}
-    return {name: (logger, "file") for name, logger in config["logging"].items()}
+def load_template():
+    with (STRESS_DIR / "stress_config.toml").open("rb") as f:
+        return tomllib.load(f)
 
 
 def log_files(config):
-    return {name: Path(logger[key]) for name, (logger, key) in loggers(config).items()}
+    return {name: Path(logger["file"]) for name, logger in config["logging"].items()}
 
 
-def databases(config):
-    """Subsystem -> (the table of its database, the key of its DSN)."""
-    if is_yaml(config):
-        return {subsystem: (components(config)[f"{subsystem}-postgresql-database"], "dbconnection")
-                for subsystem in SUBSYSTEMS}
-    return {subsystem: (config[subsystem]["database"], "dsn") for subsystem in SUBSYSTEMS}
-
-
-def render_config(template, *, impl, port=5432, pipelines_per_cpu=None, retention=None, log_dir=LOGS_DIR,
+def render_config(template, *, port=5432, pipelines_per_cpu=None, retention=None, log_dir=LOGS_DIR,
                   shared_memory=True):
     """The service config for one start of the service.
 
     `retention` maps keys of RETENTION_KEYS to duration strings; None values keep the template's.
-    `shared_memory=False` sends every input to Triton over gRPC (the Rust service only).
+    `shared_memory=False` sends every input to Triton over gRPC.
     """
     config = copy.deepcopy(template)
-    for database, key in databases(config).values():
-        database[key] = database[key].replace(":5432/", f":{port}/")
-    for logger, key in loggers(config).values():
-        logger[key] = str(Path(log_dir) / Path(logger[key]).name)
+    for subsystem in SUBSYSTEMS:
+        database = config[subsystem]["database"]
+        database["dsn"] = database["dsn"].replace(":5432/", f":{port}/")
+    for logger in config["logging"].values():
+        logger["file"] = str(Path(log_dir) / Path(logger["file"]).name)
     for arg, value in (retention or {}).items():
         if value is None:
             continue
         if arg not in RETENTION_KEYS:
             raise ValueError(f"unknown retention setting {arg}")
+        subsystem, key = RETENTION_KEYS[arg]
         if not SERVICE_DURATION.fullmatch(str(value)):
-            raise EnvironmentFailure(f"invalid duration for --{RETENTION_KEYS[arg][1]}: {value}")
-        subsystem, key = retention_key(config, arg)
-        workflow_config(config, subsystem)[key] = value
+            raise EnvironmentFailure(f"invalid duration for --{key}: {value}")
+        config[subsystem][key] = value
     if pipelines_per_cpu is not None:
-        if impl == "cpp":
-            raise EnvironmentFailure("--pipelines-per-cpu is not supported by the C++ service: it rejects the key")
         if pipelines_per_cpu < 1:
             raise EnvironmentFailure("--pipelines-per-cpu must be at least 1")
         for subsystem in SUBSYSTEMS:
-            workflow_config(config, subsystem)["pipelines-per-cpu"] = pipelines_per_cpu
+            config[subsystem]["pipelines-per-cpu"] = pipelines_per_cpu
     if not shared_memory:
-        if impl == "cpp":
-            raise EnvironmentFailure("--no-shared-memory is not supported by the C++ service: it has no shared memory")
         config.setdefault("inference", {})["shared-memory"] = False
     return config
 
@@ -197,30 +136,14 @@ def shared_memory_state(log_dirs):
 
 def retention_of(config):
     """The effective TTLs and intervals of a rendered config, by argument name."""
-    def value(arg):
-        subsystem, key = retention_key(config, arg)
-        return workflow_config(config, subsystem).get(key)
-    return {arg: value(arg) for arg in RETENTION_KEYS}
-
-
-def config_text(config):
-    if is_yaml(config):
-        return yaml.safe_dump(config, sort_keys=False, default_flow_style=False)
-    return toml_dumps(config)
+    return {arg: config[subsystem].get(key) for arg, (subsystem, key) in RETENTION_KEYS.items()}
 
 
 def write_config(config, path=None):
-    """Writes a config, by default to the work directory with the suffix of its format."""
-    path = path or WORK_DIR / f"stress_config{config_suffix(config)}"
+    path = path or WORK_DIR / "stress_config.toml"
     path.parent.mkdir(parents=True, exist_ok=True)
-    path.write_text(config_text(config), encoding="utf-8")
+    path.write_text(toml_dumps(config), encoding="utf-8")
     return path
-
-
-def api_port(config):
-    if is_yaml(config):
-        return int(components(config)["server"]["listener"]["port"])
-    return int(config["server"]["port"])
 
 
 def service_cpus():
@@ -291,7 +214,7 @@ class Service:
         self.binary = binary
         self.config = config
         self.label = label
-        self.port = api_port(config)
+        self.port = config["server"]["port"]
         self.log_dir = next(iter(log_files(config).values())).parent
         self.start_timeout = start_timeout
         self.process = None

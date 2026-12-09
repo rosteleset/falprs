@@ -18,7 +18,6 @@ import requests
 
 ROOT = Path(__file__).resolve().parents[1]
 BINARY = Path(os.environ.get("FALPRS_BIN", ROOT / "target/release/falprs")).resolve()
-pytestmark = pytest.mark.skipif(os.environ.get("FALPRS_IMPL") == "cpp", reason="Rust service integration")
 
 
 def wait_for(check, timeout=10):

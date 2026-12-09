@@ -14,8 +14,6 @@ import json
 import re
 import sys
 
-import yaml
-
 # Values the service used when a setting was left out of config.yaml and whose new default differs
 OLD_COMMAND_CONTROL = {"network_timeout_ms": 500, "statement_timeout_ms": 250}
 OLD_MAX_POOL_SIZE = 16
@@ -357,12 +355,16 @@ def to_toml(config, source):
 
 def convert_text(text, source="config.yaml"):
     """(TOML text, warnings) of a config.yaml text."""
+    import yaml
+
     converter = Converter(yaml.safe_load(text))
     config = converter.convert()
     return to_toml(config, source), converter.warnings
 
 
 def main():
+    from yaml import YAMLError
+
     if len(sys.argv) != 3:
         print("Usage: convert_config.py <config.yaml> <config.toml>", file=sys.stderr)
         return 1
@@ -371,7 +373,7 @@ def main():
         with open(source, encoding="utf-8") as f:
             text = f.read()
         toml, warnings = convert_text(text, source)
-    except (OSError, yaml.YAMLError) as e:
+    except (OSError, YAMLError) as e:
         print(f"Error: can't read {source}: {e}", file=sys.stderr)
         return 1
     if warnings:

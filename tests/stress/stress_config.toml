@@ -1,8 +1,5 @@
-# Template of the stress tests' service config for the Rust service: tests/stress/stress.py renders
-# it into /tmp/test_falprs/. stress_config.yaml is the same template for the C++ reference
-# (FALPRS_IMPL=cpp); keep the two in step. The runner sets the PostgreSQL port, the log paths, the
-# TTLs and intervals given as arguments and pipelines-per-cpu. Unlike tests/test_config.toml: info
-# logs everywhere, short retention, frequent cleanup.
+# The stress runner sets the PostgreSQL port, log paths, retention and pipelines-per-cpu.
+# All loggers default to info. Short TTLs and frequent cleanup bound screenshot storage.
 
 [server]
 port = 9071

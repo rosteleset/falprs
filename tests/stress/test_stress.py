@@ -17,12 +17,12 @@ def test_share_arg():
 def test_defaults():
     sweep = stress.parse_args(["sweep"])
     assert sweep.subsystems == ["frs", "lprs"] and sweep.streams == 400
-    assert sweep.warmup == 60 and sweep.measure == 120 and sweep.pipelines_per_cpu_values is None
+    assert sweep.warmup == 60 and sweep.measure == 120 and sweep.pipelines_per_cpu_values == [4, 8, 16, 32, 64]
     soak = stress.parse_args(["soak"])
     assert soak.duration == 4 * 3600 and soak.streams == 200 and soak.warmup == 900
     assert soak.churn_interval == 300 and soak.churn_share == 0.1 and soak.max_rss_growth == 20
     assert soak.max_error_rate == 0.001 and soak.camera_latency == 0.25 and soak.add_rate == 50
-    assert soak.min_free == 5 and soak.sample_interval == 5
+    assert soak.min_free == 5 and soak.sample_interval == 5 and soak.pipelines_per_cpu == 16
     assert not soak.pg_async_commit and not sweep.pg_async_commit
     assert stress.parse_args(["sweep", "--pg-async-commit"]).pg_async_commit
     emulator = stress.parse_args(["emulator", "--port", "9999", "--camera-latency", "0"])

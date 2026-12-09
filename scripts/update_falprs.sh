@@ -71,13 +71,6 @@ if [ -f "$CARGO_FILE" ]; then
         in_package && /^version[[:space:]]*=/ { gsub(/[^0-9.]/, "", $0); print; exit }' "$CARGO_FILE")
 fi
 
-# Determine the installed implementation; installations without the file are C++ ones.
-# A C++ installation is replaced with the Rust one even when the version numbers match.
-INSTALLED_IMPL=cpp
-if [ -f "$FALPRS_WORKDIR/falprs.impl" ]; then
-    INSTALLED_IMPL=$(tr -d '[:space:]' < "$FALPRS_WORKDIR/falprs.impl")
-fi
-
 # Determine installed version
 INSTALLED_VERSION=""
 if [ -x "$FALPRS_WORKDIR/falprs" ]; then
@@ -91,19 +84,18 @@ fi
 
 # Check if rebuild is needed
 NEED_BUILD=true
-if [ -n "$INSTALLED_VERSION" ] && [ -n "$REQUIRED_VERSION" ] && [ "$INSTALLED_VERSION" = "$REQUIRED_VERSION" ] \
-    && [ "$INSTALLED_IMPL" = "rust" ]; then
-    echo "Current FALPRS version: $INSTALLED_VERSION ($INSTALLED_IMPL)"
-    echo "Required FALPRS version: $REQUIRED_VERSION (rust)"
+if [ -n "$INSTALLED_VERSION" ] && [ -n "$REQUIRED_VERSION" ] && [ "$INSTALLED_VERSION" = "$REQUIRED_VERSION" ]; then
+    echo "Current FALPRS version: $INSTALLED_VERSION"
+    echo "Required FALPRS version: $REQUIRED_VERSION"
     echo "FALPRS executable is up to date."
     NEED_BUILD=false
 else
     if [ -n "$INSTALLED_VERSION" ]; then
-        echo "Current FALPRS version: $INSTALLED_VERSION ($INSTALLED_IMPL)"
+        echo "Current FALPRS version: $INSTALLED_VERSION"
     else
         echo "Current FALPRS version: unknown"
     fi
-    echo "Required FALPRS version: $REQUIRED_VERSION (rust)"
+    echo "Required FALPRS version: $REQUIRED_VERSION"
     echo "FALPRS executable needs to be rebuilt."
     NEED_BUILD=true
 fi
@@ -192,7 +184,6 @@ if [ "$PHASE" = all ] || [ "$PHASE" = install ]; then
         if [ "$NEED_BUILD" = true ]; then
             echo "Copying new executable..."
             cp "$FALPRS_BINARY" "$FALPRS_WORKDIR/falprs"
-            echo rust > "$FALPRS_WORKDIR/falprs.impl"
         fi
     fi
 
@@ -227,7 +218,7 @@ fi
 
 # The finish phase on its own needs the required executable installed by the install phase
 if [ "$PHASE" = finish ] && [ "$NEED_BUILD" = true ]; then
-    echo "Error: $FALPRS_WORKDIR/falprs is not the Rust implementation of version $REQUIRED_VERSION; run $0 --install first."
+    echo "Error: $FALPRS_WORKDIR/falprs is not at version $REQUIRED_VERSION; run $0 --install first."
     exit 1
 fi
 

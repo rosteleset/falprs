@@ -387,7 +387,7 @@ async fn run_pipeline(frs: &Arc<Frs>, task: &mut TaskData, slot_wait: Option<Dur
         log_to!(
             frs.logger,
             Level::Debug,
-            "Start processPipeline: vstream_key = {};  task_type = {};  url = {frame_url}",
+            "Start run_pipeline: vstream_key = {};  task_type = {};  url = {frame_url}",
             ctx.task.vstream_key,
             ctx.task.task_type as i32
         );
@@ -426,7 +426,7 @@ async fn run_pipeline(frs: &Arc<Frs>, task: &mut TaskData, slot_wait: Option<Dur
         }
     };
     if ctx.logs(Level::Debug) {
-        log_to!(frs.logger, Level::Debug, "End processPipeline: vstream_key = {};", ctx.task.vstream_key);
+        log_to!(frs.logger, Level::Debug, "End run_pipeline: vstream_key = {};", ctx.task.vstream_key);
     }
     let next = ctx.is(TaskType::Recognize).then_some(delay_between_frames);
     (result, next)

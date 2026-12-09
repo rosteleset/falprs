@@ -111,7 +111,7 @@ def add_run_args(parser):
                             "with the default, where the detector inputs go through Triton system shared memory")
 
     group = parser.add_argument_group("service retention (default: the template's)")
-    for arg, (subsystem, key, _) in service.RETENTION_KEYS.items():
+    for arg, (subsystem, key) in service.RETENTION_KEYS.items():
         group.add_argument("--" + key, dest=arg, type=service_duration_arg, metavar="DURATION",
                            help=f"{subsystem.upper()} {key}")
     parser.add_argument("--results-dir", type=Path, default=RESULTS_DIR,
@@ -127,9 +127,8 @@ def parse_args(argv):
     sweep.add_argument("--subsystems", type=subsystems_arg, default=["frs", "lprs"],
                        help="subsystems swept one after another (default frs,lprs)")
     sweep.add_argument("--streams", type=int, default=400, help="streams per subsystem (default 400)")
-    sweep.add_argument("--pipelines-per-cpu-values", type=int_list, default=None, metavar="LIST",
-                       help="values swept (default 4,8,16,32,64; the C++ service has no such setting: "
-                            "under FALPRS_IMPL=cpp one point per subsystem is run without it)")
+    sweep.add_argument("--pipelines-per-cpu-values", type=int_list, default=[4, 8, 16, 32, 64], metavar="LIST",
+                       help="pipelines-per-cpu values to sweep (default 4,8,16,32,64)")
     sweep.add_argument("--warmup", type=duration_arg, default=60.0, metavar="DURATION",
                        help="warm-up after the last stream is started (default 1m)")
     sweep.add_argument("--measure", type=duration_arg, default=120.0, metavar="DURATION",
@@ -142,8 +141,8 @@ def parse_args(argv):
     soak.add_argument("--streams", type=int, default=200, help="streams per subsystem (default 200)")
     soak.add_argument("--frs-streams", type=int, help="FRS streams (default --streams)")
     soak.add_argument("--lprs-streams", type=int, help="LPRS streams (default --streams)")
-    soak.add_argument("--pipelines-per-cpu", type=int, default=None,
-                      help="pipelines-per-cpu of both subsystems (default 16; not supported by the C++ service)")
+    soak.add_argument("--pipelines-per-cpu", type=int, default=16,
+                      help="pipelines-per-cpu of both subsystems (default 16)")
     soak.add_argument("--warmup", type=duration_arg, default=900.0, metavar="DURATION",
                       help="warm-up excluded from the trends (default 15m, at most half the duration)")
     soak.add_argument("--churn-interval", type=duration_arg, default=300.0, metavar="DURATION",
@@ -223,16 +222,11 @@ class Run:
     def __init__(self, args):
         import service
         self.args = args
-        self.impl, self.binary = service.implementation()
+        self.binary = service.binary_path()
         service.check_binary(self.binary)
-        if self.impl == "cpp" and any(getattr(args, a, None) is not None
-                                      for a in ("pipelines_per_cpu", "pipelines_per_cpu_values")):
-            raise EnvironmentFailure("pipelines-per-cpu is not supported by the C++ service: it rejects the key")
-        if self.impl == "cpp" and args.no_shared_memory:
-            raise EnvironmentFailure("--no-shared-memory is not supported by the C++ service: it has no shared memory")
         self.pg_port = service.pg_port()
         self.allocator_env = service.allocator_env()
-        self.template = service.load_template(self.impl)
+        self.template = service.load_template()
         self.cpus = service.service_cpus()
         self.retention = {arg: getattr(args, arg) for arg in service.RETENTION_KEYS}
         self.dir = make_results_dir(args.results_dir)
@@ -250,7 +244,6 @@ class Run:
         record = {
             "command": " ".join(shlex.quote(a) for a in sys.argv),
             "arguments": arguments,
-            "implementation": self.impl,
             "binary": str(self.binary),
             "pg_port": self.pg_port,
             "service_cpus": self.cpus,
@@ -290,11 +283,11 @@ class Run:
 
     def render(self, label, pipelines_per_cpu):
         import service
-        config = service.render_config(self.template, impl=self.impl, port=self.pg_port,
+        config = service.render_config(self.template, port=self.pg_port,
                                        pipelines_per_cpu=pipelines_per_cpu, retention=self.retention,
                                        log_dir=service.LOGS_DIR / label,
                                        shared_memory=not self.args.no_shared_memory)
-        service.write_config(config, self.dir / f"config-{label}{service.config_suffix(config)}")
+        service.write_config(config, self.dir / f"config-{label}.toml")
         return config
 
     async def start_service(self, label, pipelines_per_cpu):
@@ -336,8 +329,6 @@ class Run:
 
     def shared_memory_state(self):
         import service
-        if self.impl == "cpp":
-            return "none (the C++ service sends the inputs over gRPC)"
         if self.args.no_shared_memory:
             return "off (--no-shared-memory), inputs over gRPC"
         return service.shared_memory_state(self.log_dirs)
@@ -349,7 +340,7 @@ class Run:
             "",
             f"- Started: {self.started}, finished: {datetime.now().isoformat(timespec='seconds')}",
             f"- Command: `{' '.join(shlex.quote(a) for a in sys.argv)}`",
-            f"- Implementation: {self.impl} (`{self.binary}`)",
+            f"- Binary: `{self.binary}`",
             f"- CPUs seen by the service: {self.cpus}",
             "- Allocator environment: "
             + (", ".join(f"`{k}={v}`" for k, v in self.allocator_env.items()) or "none (the defaults of the binary)"),
@@ -455,13 +446,12 @@ def sweep_table(points, cpus, limit=None):
     for p in points:
         m = p.get("means") or {}
         ppc = p["pipelines_per_cpu"]
-        slots = "-" if ppc is None else str(ppc * cpus)
         frames = m.get("frames_per_s")
         status = p["status"]
         if limit and frames is not None and frames >= STREAM_BOUND_SHARE * limit:
             status += f" (stream-bound: {frames / limit:.0%} of the limit)"
         lines.append(
-            f"| {p['subsystem'].upper()} | {ppc if ppc is not None else 'default'} | {slots} "
+            f"| {p['subsystem'].upper()} | {ppc} | {ppc * cpus} "
             f"| {f(frames)} | {f(limit)} | {f(m.get('events_per_s'))} | {f(m.get('service_cpu_pct'))} "
             f"| {f(m.get('system_cpu_pct'))} | {f(m.get('gpu_util_pct'))} | {f(m.get('service_rss_mb'), 0)} "
             f"| {f(m.get('emulator_cpu_pct'))} | {status} |")
@@ -471,14 +461,8 @@ def sweep_table(points, cpus, limit=None):
 async def sweep(run):
     import streams
     args = run.args
-    if run.impl == "cpp":
-        if args.pipelines_per_cpu_values is not None:
-            raise EnvironmentFailure("--pipelines-per-cpu-values is not supported by the C++ service: "
-                                     "it rejects pipelines-per-cpu")
-        values = [None]
-    else:
-        values = args.pipelines_per_cpu_values or [4, 8, 16, 32, 64]
-    if any(v is not None and v < 1 for v in values):
+    values = args.pipelines_per_cpu_values
+    if any(v < 1 for v in values):
         raise EnvironmentFailure("pipelines-per-cpu values must be at least 1")
     points = [{"subsystem": s, "pipelines_per_cpu": v, "status": "not run"}
               for s in args.subsystems for v in values]
@@ -487,7 +471,7 @@ async def sweep(run):
         await run.open()
         for point in points:
             subsystem, ppc = point["subsystem"], point["pipelines_per_cpu"]
-            label = f"{subsystem}-ppc{ppc if ppc is not None else 'default'}"
+            label = f"{subsystem}-ppc{ppc}"
             print(f"=== {label}: {args.streams} streams, warm-up {format_duration(args.warmup)}, "
                   f"measurement {format_duration(args.measure)}")
             await run.start_service(label, ppc)
@@ -579,10 +563,6 @@ async def soak(run):
     import verdict
     args = run.args
     ppc = args.pipelines_per_cpu
-    if run.impl == "cpp" and ppc is not None:
-        raise EnvironmentFailure("--pipelines-per-cpu is not supported by the C++ service: it rejects the key")
-    if run.impl == "rust" and ppc is None:
-        ppc = 16
     counts = {"frs": args.frs_streams if args.frs_streams is not None else args.streams,
               "lprs": args.lprs_streams if args.lprs_streams is not None else args.streams}
     warmup = min(args.warmup, args.duration / 2)
@@ -597,7 +577,7 @@ async def soak(run):
     try:
         await run.open()
         print(f"=== soak: {counts['frs']} FRS + {counts['lprs']} LPRS streams, {format_duration(args.duration)}, "
-              f"pipelines-per-cpu {ppc if ppc is not None else 'default'}")
+              f"pipelines-per-cpu {ppc}")
         config = (await run.start_service(label, ppc)).config
         monitor = run.monitor(label, frs_active=counts["frs"] > 0)
         await monitor.start()
@@ -642,8 +622,7 @@ async def soak(run):
     lines = run.header("Stress soak")
     lines += [
         f"- Streams: {counts['frs']} FRS + {counts['lprs']} LPRS, added at {args.add_rate}/s",
-        f"- pipelines-per-cpu: {ppc if ppc is not None else 'default'}"
-        + (f" ({ppc * run.cpus} slots per subsystem)" if ppc is not None else ""),
+        f"- pipelines-per-cpu: {ppc} ({ppc * run.cpus} slots per subsystem)",
         f"- Duration {format_duration(args.duration)}, warm-up {format_duration(warmup)}, "
         f"sampling every {format_duration(args.sample_interval)}",
         f"- Churn every {format_duration(args.churn_interval)}: re-add {args.churn_share:.0%}, "

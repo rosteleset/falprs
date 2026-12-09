@@ -45,8 +45,8 @@ REGULAR_MODELS = [
     {
         'key': 'lprnet_yolo',
         'onnx': 'lprnet_yolo_v2.onnx',
-        'sha1': 'c66ffb13f5bfaf30a5b37733c26419206011bb33',
-        'id': '1-uUaYmLQM8CHN6IYIDXKZqGwvraTkKU1',
+        'sha1': '48dd252c37194abdf47c0b458160e02218e1eeed',
+        'id': '1n-N8cc4S0AqFClPdfIt2wHSluTDZuxcR',
         'template': 'lprnet_yolo_{suffix}.engine',
         'shape_args': '--minShapes=images:1x3x320x320 --optShapes=images:8x3x320x320 --maxShapes=images:8x3x320x320',
         'output_pattern': 'lprnet_yolo{suffix}.engine',

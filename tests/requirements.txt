@@ -3,4 +3,5 @@ pytest
 pytest-order
 pillow
 aiohttp
+# Legacy configuration migration tests in scripts/tests
 pyyaml
