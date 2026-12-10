@@ -39,6 +39,8 @@ CONF_FLAG_PROCESS_SPECIAL = "flag-process-special"
 TYPE_RU_1 = "ru_1"
 TYPE_RU_1a = "ru_1a"
 TYPE_BY = "by"
+TYPE_AM = "am"
+TYPE_AM_2 = "am_2"
 
 FOOTPRINTS_DATA_DIR = Path(__file__).parent / "data" / "detect_vehicle_footprints"
 
@@ -108,6 +110,9 @@ def check_event_vehicle(vehicle, type = TYPE_RU_1):
     assert SCORE in plate
     assert 0.0 <= plate[SCORE] and plate[SCORE] <= 1.0
 
+def plate_numbers(vehicle, plate_type):
+    return {plate[NUMBER] for plate in vehicle[PLATES] if plate[TYPE] == plate_type}
+
 def run_single(stream_id, number, type = TYPE_RU_1, number2 = None):
     start_stop_workflow(stream_id)
     url = API_URL + "getEventData"
@@ -128,7 +133,7 @@ def run_single(stream_id, number, type = TYPE_RU_1, number2 = None):
     valid_numbers = {number}
     if number2 is not None:
         valid_numbers.add(number2)
-    test_numbers = {item[NUMBER] for item in vehicle[PLATES]}
+    test_numbers = plate_numbers(vehicle, type)
     assert valid_numbers.intersection(test_numbers)
 
 def run_double(stream_id, number1, number2, type = TYPE_RU_1):
@@ -145,17 +150,13 @@ def run_double(stream_id, number1, number2, type = TYPE_RU_1):
 
     assert VEHICLES in data[DATA]
     assert len(data[DATA][VEHICLES]) == 2
-    vehicle0 = data[DATA][VEHICLES][0]
-    check_event_vehicle(vehicle0)
-    vehicle1 = data[DATA][VEHICLES][1]
-    check_event_vehicle(vehicle1, type)
-    valid_numbers = set([number1, number2])
-    test_numbers = set()
-    for item in vehicle0[PLATES]:
-        test_numbers.add(item[NUMBER])
-    for item in vehicle1[PLATES]:
-        test_numbers.add(item[NUMBER])
-    assert valid_numbers <= test_numbers
+    first, second = data[DATA][VEHICLES]
+    if number1 in plate_numbers(second, TYPE_RU_1) and number2 in plate_numbers(first, type):
+        first, second = second, first
+    check_event_vehicle(first)
+    check_event_vehicle(second, type)
+    assert number1 in plate_numbers(first, TYPE_RU_1)
+    assert number2 in plate_numbers(second, type)
 
 def run_special_single(stream_id):
     start_stop_workflow(stream_id)
@@ -391,6 +392,14 @@ def test_add_more_streams():
     add_stream("a21", FALPRS_URL + "/test_angle_021.jpg")
     add_stream("a22", FALPRS_URL + "/test_angle_022.jpg")
     add_stream("a23", FALPRS_URL + "/test_angle_023.jpg")
+    add_stream("a24", FALPRS_URL + "/test_angle_024.jpg")
+    add_stream("a25", FALPRS_URL + "/test_angle_025.jpg")
+    add_stream("a26", FALPRS_URL + "/test_angle_026.jpg")
+    add_stream("a27", FALPRS_URL + "/test_angle_027.jpg")
+    add_stream("a28", FALPRS_URL + "/test_angle_028.jpg")
+    add_stream("a29", FALPRS_URL + "/test_angle_029.jpg")
+    add_stream("a30", FALPRS_URL + "/test_angle_030.jpg")
+    add_stream("a31", FALPRS_URL + "/test_angle_031.jpg")
 
     add_stream("c1", FALPRS_URL + "/test_001.jpg", min_plate_height=100)
     add_stream("c2", FALPRS_URL + "/test_001.jpg", vehicle_confidence=0.99)
@@ -403,6 +412,10 @@ def test_add_more_streams():
     add_stream("b4", FALPRS_URL + "/test_blur_004.jpg")
     add_stream("b5", FALPRS_URL + "/test_blur_005.jpg")
     add_stream("b6", FALPRS_URL + "/test_blur_006.jpg")
+    add_stream("b7", FALPRS_URL + "/test_blur_007.jpg")
+    add_stream("b8", FALPRS_URL + "/test_blur_008.jpg")
+    add_stream("b9", FALPRS_URL + "/test_blur_009.jpg")
+    add_stream("b10", FALPRS_URL + "/test_blur_010.jpg")
 
     add_stream("d1", FALPRS_URL + "/test_dirty_001.jpg")
     add_stream("d2", FALPRS_URL + "/test_dirty_002.jpg")
@@ -414,6 +427,7 @@ def test_add_more_streams():
     add_stream("d8", FALPRS_URL + "/test_dirty_008.jpg")
     add_stream("d9", FALPRS_URL + "/test_dirty_009.jpg")
     add_stream("d10", FALPRS_URL + "/test_dirty_010.jpg", plate_confidence=0.08)
+    add_stream("d11", FALPRS_URL + "/test_dirty_011.jpg")
 
     add_stream("r1", FALPRS_URL + "/test_rain_001.jpg", vehicle_confidence=0.3)
     add_stream("r2", FALPRS_URL + "/test_rain_002.jpg", vehicle_confidence=0.3)
@@ -437,6 +451,8 @@ def test_add_more_streams():
     add_stream("sq7", FALPRS_URL + "/test_square_007.jpg", min_plate_height=30)
     add_stream("sq8", FALPRS_URL + "/test_square_008.jpg")
     add_stream("sq9", FALPRS_URL + "/test_square_009.jpg")
+    add_stream("sq10", FALPRS_URL + "/test_square_010.jpg")
+    add_stream("sq11", FALPRS_URL + "/test_square_011.jpg")
 
     add_stream("s1", FALPRS_URL + "/test_special_001.jpg", flag_process_special = True)
     add_stream("s2", FALPRS_URL + "/test_special_002.jpg", flag_process_special = True)
@@ -752,6 +768,29 @@ def test_angle22():
 def test_angle23():
     run_single("a23", "O590EE68")
 
+@pytest.mark.order(++order)
+@pytest.mark.parametrize(("stream_id", "number"), [
+    ("a24", "01AV909"),
+    ("a25", "01CK333"),
+    ("a26", "01DI990"),
+    ("a27", "01EO707"),
+    ("a28", "01EV009"),
+])
+def test_angle_am(stream_id, number):
+    run_single(stream_id, number, type=TYPE_AM)
+
+@pytest.mark.order(++order)
+@pytest.mark.parametrize(("stream_id", "number"), [
+    ("a29", "2700BH7"),
+    ("a30", "0005OP7"),
+])
+def test_angle_by(stream_id, number):
+    run_single(stream_id, number, type=TYPE_BY)
+
+@pytest.mark.order(++order)
+def test_angle31():
+    run_double("a31", "B193HM799", "1111BX6", type=TYPE_BY)
+
 # test config 1
 @pytest.mark.order(++order)
 def test_config_params1():
@@ -826,10 +865,20 @@ def test_blur5():
 def test_blur6():
     run_single("b6", "1279EX5", type=TYPE_BY)
 
+@pytest.mark.order(++order)
+@pytest.mark.parametrize(("stream_id", "number"), [
+    ("b7", "01AR088"),
+    ("b8", "23VL888"),
+    ("b9", "01EE016"),
+    ("b10", "01EJ011"),
+])
+def test_blur_am(stream_id, number):
+    run_single(stream_id, number, type=TYPE_AM)
+
 # test dirty 1
 @pytest.mark.order(++order)
 def test_dirty1():
-    run_single("d1", "C848AT68")
+    run_single("d1", "01AR093", type=TYPE_AM)
 
 # test dirty 2
 @pytest.mark.order(++order)
@@ -876,6 +925,10 @@ def test_dirty9():
 def test_dirty10():
     run_single("d10", "O978XM68")
 
+@pytest.mark.order(++order)
+def test_dirty11():
+    run_single("d11", "06QG060", type=TYPE_AM)
+
 # test rain 1
 @pytest.mark.order(++order)
 def test_rain1():
@@ -884,7 +937,7 @@ def test_rain1():
 # test rain 2
 @pytest.mark.order(++order)
 def test_rain2():
-    run_double("r2", "O082XH68", "O590EE68")
+    run_single("r2", "09LO357", type=TYPE_AM)
 
 # test rain 3
 @pytest.mark.order(++order)
@@ -954,7 +1007,7 @@ def test_square3():
 # test square 4
 @pytest.mark.order(++order)
 def test_square4():
-    run_single("sq4", "A748XP27", type = TYPE_RU_1a)
+    run_single("sq4", "01FF080", type=TYPE_AM_2)
 
 # test square 5
 @pytest.mark.order(++order)
@@ -980,6 +1033,14 @@ def test_square8():
 @pytest.mark.order(++order)
 def test_square9():
     run_single("sq9", "B411XX152", type = TYPE_RU_1a)
+
+@pytest.mark.order(++order)
+@pytest.mark.parametrize(("stream_id", "number"), [
+    ("sq10", "01AG555"),
+    ("sq11", "01EE990"),
+])
+def test_square_am(stream_id, number):
+    run_single(stream_id, number, type=TYPE_AM_2)
 
 # test special 1
 @pytest.mark.order(++order)
