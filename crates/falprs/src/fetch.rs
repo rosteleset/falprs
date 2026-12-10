@@ -293,7 +293,7 @@ mod tests {
     async fn basic_camera(unauthorized: &'static str) -> (u16, tokio::task::JoinHandle<Vec<String>>) {
         use tokio::io::{AsyncReadExt, AsyncWriteExt};
 
-        let _ = rustls::crypto::ring::default_provider().install_default();
+        let _ = crate::install_tls_provider();
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
         let port = listener.local_addr().unwrap().port();
         let server = tokio::spawn(async move {

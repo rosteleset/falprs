@@ -99,6 +99,13 @@ async fn wait_for_termination() -> Result<()> {
 #[global_allocator]
 static GLOBAL: tikv_jemallocator::Jemalloc = tikv_jemallocator::Jemalloc;
 
+#[expect(deprecated, reason = "ring is the project's TLS provider and only supports classical key exchange")]
+fn install_tls_provider() -> Result<()> {
+    rustls::crypto::ring::default_provider()
+        .install_default()
+        .map_err(|_| anyhow::anyhow!("can't install the TLS crypto provider"))
+}
+
 // The runtime is always multi-threaded: CPU work of about 100 µs and more (preparing tensors, decoding and
 // encoding images, writing inputs to shared memory, building cache snapshots) runs in `block_in_place`, which
 // panics on a current-thread runtime. A test that reaches such code uses `#[tokio::test(flavor = "multi_thread")]`.
@@ -116,10 +123,7 @@ async fn main() -> Result<()> {
         let code = check_configs::run(&config_path, fix).await?;
         std::process::exit(code);
     }
-    // TLS for outgoing HTTPS uses ring, the only dependency with C/asm code
-    rustls::crypto::ring::default_provider()
-        .install_default()
-        .map_err(|_| anyhow::anyhow!("can't install the TLS crypto provider"))?;
+    install_tls_provider()?;
     let config = Config::load(&config_path)?;
     let reporter = config
         .glitchtip_dsn

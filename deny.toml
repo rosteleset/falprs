@@ -38,6 +38,7 @@ allow-build-scripts = [
     { crate = "ahash" },
     { crate = "anyhow" },
     { crate = "codepage-437" },
+    { crate = "cpufeatures@0.3.2" }, # Queries rustc target features and generates a Rust macro
     { crate = "crc32fast" },
     { crate = "encoding_rs" },
     { crate = "generic-array" },

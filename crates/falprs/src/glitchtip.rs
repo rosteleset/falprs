@@ -322,7 +322,7 @@ mod tests {
             assert!(status.success());
             return;
         }
-        let _ = rustls::crypto::ring::default_provider().install_default();
+        let _ = crate::install_tls_provider();
         let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
         let port = listener.local_addr().unwrap().port();
         let (events, mut received) = mpsc::unbounded_channel();

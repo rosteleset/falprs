@@ -892,8 +892,7 @@ fn split_hosts(config: &Config) -> Result<Vec<(String, Config)>> {
                 single.connect_timeout(*connect_timeout);
             }
             if let Some(tcp_user_timeout) = config.get_tcp_user_timeout() {
-                // libpq reads the value in milliseconds, tokio-postgres in seconds
-                single.tcp_user_timeout(Duration::from_millis(tcp_user_timeout.as_secs()));
+                single.tcp_user_timeout(*tcp_user_timeout);
             }
             single.keepalives(config.get_keepalives());
             single.keepalives_idle(config.get_keepalives_idle());
