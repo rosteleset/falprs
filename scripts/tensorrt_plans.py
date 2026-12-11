@@ -65,12 +65,12 @@ REGULAR_MODELS = [
     },
     {
         'key': 'vcnet_vit',
-        'onnx': 'vcnet_vit.onnx',
-        'sha1': 'd16db48bf83c111a501a6bc3279897dd8822257e',
-        'id': '178NdNvKhOSAURJg8bTP5IlNRyzBigr3v',
-        'template': 'vcnet_vit_{suffix}.engine',
-        'shape_args': '--minShapes=input:1x3x224x224 --optShapes=input:8x3x224x224 --maxShapes=input:8x3x224x224',
-        'output_pattern': 'vcnet_vit{suffix}.engine',
+        'onnx': 'vcnet_fastvit.onnx',
+        'sha1': 'fdc2d22b4f378bdf249df121c829bd5d81c8cefb',
+        'id': '1OmjxzN48lyw-r4Ixt6vvVlmybS7aY8nZ',
+        'template': 'vcnet_fastvit_{suffix}.engine',
+        'shape_args': '--minShapes=input:1x3x256x256 --optShapes=input:8x3x256x256 --maxShapes=input:8x3x256x256',
+        'output_pattern': 'vcnet_fastvit{suffix}.engine',
     },
     {
         'key': 'vdnet_yolo',
@@ -100,7 +100,7 @@ MODEL_TEMPLATES = {
     'lpcnet_vit': "lpcnet_fastvit_{suffix}.engine",
     'lprnet_yolo': "lprnet_yolo_{suffix}.engine",
     'scrfd': "model_{suffix}.plan",
-    'vcnet_vit': "vcnet_vit_{suffix}.engine",
+    'vcnet_vit': "vcnet_fastvit_{suffix}.engine",
     'vdnet_yolo': "vdnet_yolo_{suffix}.engine",
     'uodnet': "uodnet_{suffix}.engine",
 }

@@ -40,13 +40,21 @@ This project is a replacement for the [old one](https://github.com/rosteleset/fr
 
 <a id="lprs"></a>
 ## LPRS
-The system is designed for license plate recognition and detection of special vehicles with sirens: ambulances, emergency services, police, etc. Currently, Russian registration plates of type 1 (GOST R 50577-93) and 1A (GOST R 50577-2018) are supported:
-![](./docs/ru1.webp)
-![](./docs/ru1a.webp)
+
+LPRS recognizes the plate formats shown below and detects special vehicles equipped with sirens, including ambulances, rescue vehicles, and police cars.
+
+| Country | Standard (single-line) plate | Square (two-line) plate |
+|---|---|---|
+| Russia | <img src="./docs/ru1.webp" width="240" alt="Russian single-line plate A123BC 77"><br>Type 1 (GOST R 50577-93) | <img src="./docs/ru1a.webp" width="160" alt="Russian two-line plate A123BC 77"><br>Type 1A (GOST R 50577-2018) |
+| Armenia | <img src="./docs/am1.webp" width="240" alt="Armenian single-line plate 12 AA 345"><br>Type 1 (AST 110-2014)[^am-plates] | <img src="./docs/am1a.webp" width="160" alt="Armenian two-line plate 12 AA 345"><br>Type 1.1 (AST 110-2014)[^am-plates] |
+| Belarus | <img src="./docs/by1.webp" width="240" alt="Belarusian single-line plate 1234 AB-7"><br>Type 1 (STB 914-99)[^by-plates] | — |
+
+[^am-plates]: [AST 110-2014 — Licence plates for vehicles. Types and main sizes. Technical requirements](https://www.armstandard.am/en/standart/2824). Both layouts are illustrated in [Form No. 1 of Armenian Government Decision No. 1251-N](https://www.translation-centre.am/pdf/Translat/HH_Kar_Var/1251_Voroshum/Voroshum_1251_N_en.pdf#page=74).
+[^by-plates]: [STB 914-99 — Licence and distinctive plates for vehicles. Types and main sizes, technical requirements, test methods](https://www.rendszam.guru/data/by/znaki-registracionnye.pdf#page=13), Figure A.1.
 
 <a id="lprs_used_dnn"></a>
 ### Neural Network Models Used
-The service works with five neural networks: VDNet, VCNet, LPDNet, LPCNet, and LPRNet. VDNet is designed to search for vehicles in the captured image from the video camera. VCNet determines whether each found vehicle is a special vehicle. LPDNet is designed to search for license plates. LPCNet classifies the found plates. LPRNet is designed for plate recognition from the data obtained by LPDNet. The VDNet, LPDNet, and LPRNet models are trained using [Ultralytics](https://github.com/ultralytics/ultralytics). VCNet uses a fine-tuned [ViT](https://huggingface.co/WinKawaks/vit-small-patch16-224). LPCNet uses FastViT-SA12 with a 256×256 input to distinguish single-line and two-line Russian and Armenian plates and single-line Belarusian plates.
+The service works with five neural networks: VDNet, VCNet, LPDNet, LPCNet, and LPRNet. VDNet is designed to search for vehicles in the captured image from the video camera. VCNet determines whether each found vehicle is a special vehicle. LPDNet is designed to search for license plates. LPCNet classifies the found plates. LPRNet is designed for plate recognition from the data obtained by LPDNet. The VDNet, LPDNet, and LPRNet models are trained using [Ultralytics](https://github.com/ultralytics/ultralytics). VCNet and LPCNet both use FastViT-SA12 with a 256×256 input. LPCNet distinguishes single-line and two-line Russian and Armenian plates and single-line Belarusian plates.
 The experimental vehicle footprint detection (the `detectVehicleFootprints` method) uses the **uodnet** model: [UrbanOmniDetect-2](https://github.com/mkturkcan/urbanomnidetect) L, a YOLO26 detector that also regresses the 3D cuboid of each vehicle. The model is distributed under the [AGPL-3.0](https://www.gnu.org/licenses/agpl-3.0) license.
 [NVIDIA Triton Inference Server](https://developer.nvidia.com/triton-inference-server) is used for neural network inference.
 

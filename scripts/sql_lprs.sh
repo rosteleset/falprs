@@ -43,3 +43,4 @@ psql -v ON_ERROR_STOP=1 "$PG_URI_LPRS" < "$BASEDIR/../sql/lprs/04_default_vstrea
 psql -v ON_ERROR_STOP=1 "$PG_URI_LPRS" < "$BASEDIR/../sql/lprs/05_vstreams_new_columns.sql"
 psql -v ON_ERROR_STOP=1 "$PG_URI_LPRS" < "$BASEDIR/../sql/lprs/06_triton_grpc_port.sql"
 psql -v ON_ERROR_STOP=1 "$PG_URI_LPRS" < "$BASEDIR/../sql/lprs/07_lpcnet_fastvit.sql"
+psql -v ON_ERROR_STOP=1 "$PG_URI_LPRS" < "$BASEDIR/../sql/lprs/08_vcnet_fastvit.sql"

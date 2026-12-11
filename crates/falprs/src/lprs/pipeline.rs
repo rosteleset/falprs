@@ -208,8 +208,13 @@ pub async fn detect_vehicles(triton: &Triton, image: &RgbImage, config: &VStream
 }
 
 fn softmax(values: &[f32]) -> Vec<f32> {
-    let sum: f32 = values.iter().map(|v| v.exp()).sum();
-    values.iter().map(|v| v.exp() / sum).collect()
+    let max = values.iter().copied().fold(f32::NEG_INFINITY, f32::max);
+    let mut scores: Vec<_> = values.iter().map(|v| (v - max).exp()).collect();
+    let sum: f32 = scores.iter().sum();
+    for score in &mut scores {
+        *score /= sum;
+    }
+    scores
 }
 
 /// The region of every vehicle, cut out of the frame once for VcNet and LPDNet.
@@ -781,6 +786,16 @@ pub async fn recognize_plates(triton: &Triton, image: &RgbImage, config: &VStrea
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn softmax_handles_large_logits() {
+        assert_eq!(softmax(&[1553.8389, -1228.3079]), [1.0, 0.0]);
+        for offset in [-1500.0, 0.0, 1500.0] {
+            let scores = softmax(&[offset, offset + 1.0]);
+            assert!((scores[0] - 0.26894143).abs() < 1e-6);
+            assert!((scores[1] - 0.7310586).abs() < 1e-6);
+        }
+    }
 
     #[test]
     fn a_response_without_outputs_skips_only_its_item() {

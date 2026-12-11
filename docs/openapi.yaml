@@ -2129,9 +2129,9 @@ paths:
                   plate-confidence: 0.5
                   special-confidence: 0.9
                   vc-net-inference-server: '127.0.0.1:8001'
-                  vc-net-input-height: 224
+                  vc-net-input-height: 256
                   vc-net-input-tensor-name: input
-                  vc-net-input-width: 224
+                  vc-net-input-width: 256
                   vc-net-model-name: vcnet_vit
                   vc-net-output-tensor-name: output
                   vd-net-inference-server: '127.0.0.1:8001'
@@ -3036,7 +3036,7 @@ components:
         vc-net-input-height:
           type: integer
           minimum: 1
-          default: 224
+          default: 256
           description: 'VCNet: input image height'
         vc-net-input-tensor-name:
           type: string
@@ -3045,7 +3045,7 @@ components:
         vc-net-input-width:
           type: integer
           minimum: 1
-          default: 224
+          default: 256
           description: 'VCNet: input image width'
         vc-net-model-name:
           type: string
